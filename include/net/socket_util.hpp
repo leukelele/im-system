@@ -5,100 +5,209 @@
 class TcpAccepter;
 class TcpConnector;
 
+/**
+ * @brief facilitates a connection between TCP sockets
+ *
+ * Wraps a single connected socket descriptor either produced by
+ * - TcpAccepter::accept() on the server side, or
+ * - TcpConnector::connect() on the client side 
+ * together with the peer's IPv4 address and port.
+ *
+ * TcpStream owns its underlying socket descriptor: the destructor closes
+ * it, and the class cannot be copied (two objects must never believe they
+ * own the same descriptor), only moved.
+ */
 class TcpStream {
     public:
+        /**
+         * @brief closes the underlying socket, if still owned.
+         *
+         * no-op if this object was moved-from (sock_desc_ == -1).
+         */
         ~TcpStream();
 
-        // the classes that will initiate `TcpStream`
+        // the only classes allowed to construct a TcpStream.
         friend class TcpAccepter;
         friend class TcpConnector;
 
-        // given an established connection, the `send_all` and `recv_all` are
-        // for exchanges of data between the two endpoints
-        //
-        // `ssize_t` and `size_t` are tied to the platform where the program is
-        // being ran. It represents the largest obj the platform can support.
         ssize_t send_all(char* buffer, size_t len);
         ssize_t recv_all(char* buffer, size_t len);
 
-        // the `const()` after the param list is to prevent the functions from
-        // modifying content
+        /**
+         * @brief getter for connected peer's IPv4 address
+         * @return the peer's address, in network byte order
+         */
         in_addr_t get_peer_ip() const;
+
+        /**
+         * @brief getter for connected peer's TCP port
+         * @return the peer's port, in network byte order
+         */
         in_port_t get_peer_port() const;
 
     private:
-        int sock_desc_;
-        in_addr_t peer_ip_;
-        in_port_t peer_port_;
+        int sock_desc_;         // socket descriptor (-1 if moved-from/unowned)
+        in_addr_t peer_ip_;     // peer's IPv4 address in byte order
+        in_port_t peer_port_;   // peer's port in net byte order
 
-        // defining the constructor in private is a precaution. This is to
-        // prevent half-initialized TcpStreams with garbage. The idea is that
-        // only `TcpAcceptor` and `TcpConnector` can start a stream.
-        //
-        // `const` ensures that the function will not modify the struct, and
-        // the struct will be passed by reference
+        /**
+         * @brief disabled: a TcpStream is never created "empty"
+         *
+         * only the parameterized constructor below may be used, so that
+         * every TcpStream in existence is guaranteed to wrap a real,
+         * connected socket rather than half-initialized/garbage state.
+         */
         TcpStream() = delete;
+
+        /**
+         * @brief constructs a TcpStream from an already-connected socket
+         *
+         * only TcpAccepter and TcpConnector may call this, since they are the
+         * only classes that legitimately produce an already-connected socket
+         * descriptor and peer address.
+         *
+         * @param sock_desc the connected socket's file descriptor
+         * @param addr      the peer's address/port, as filled in by
+         *                  accept() or resolved by TcpConnector. Taken by
+         *                  const reference to avoid copying the struct.
+         */
         TcpStream(int sock_desc, const struct sockaddr_in& addr);
 
-        // The difference between cosntructor and assignment is as follows:
-        //
-        // TcpStream b = a;   // copy CONSTRUCTOR (b doesn't exist yet)
-        // b = a;             // copy ASSIGNMENT (b already exists)
-        //
-        // `noexcept` is a precaution. Should some error occur somewhere
-        // within the program with moving stream, the usual fallback by the
-        // compiler would be to copy but that has been removed altogether in
-        // the following block. Program will terminate if issues with this
-        // functions occur.
-        //
-        // tentatively no `const` as there is a potential need to modify values
-        // when moving
+        /**
+         * @brief move constructor: transfers ownership of the socket
+         *
+         * Steals @p stream's socket descriptor and peer info, then leaves
+         * @p stream in an empty state (sock_desc_ == -1) so its destructor
+         * does not also try to close the same descriptor.
+         *
+         * marked `noexcept` so standard containers will prefer moving
+         * TcpStream over copying it; copying is deleted below, so this is the
+         * only way to relocate one.
+         */
         TcpStream(TcpStream&& stream) noexcept;
+
+        /// @brief move assignment: same transfer-of-ownership as the move
+        /// constructor, but into an already-existing TcpStream.
         TcpStream& operator=(TcpStream&& stream) noexcept;
 
-        // this is to avoid two copies of the same class instance. By having
-        // copies, both instances will be pointed towards the same stream
-        // which may result in unexpected situations or problems. Best to avoid
-        // that.
+        /**
+         * @brief disabled: copying would duplicate ownership of one fd
+         *
+         * if two TcpStream objects held the same socket descriptor, both
+         * destructors would eventually call close() on it. The second
+         * call would either fail or, worse, close an unrelated descriptor
+         * the OS has since reused. Copying is therefore forbidden; only
+         * moving (which transfers, rather than duplicates, ownership) is
+         * allowed.
+         */
         TcpStream(const TcpStream&) = delete;
+
+        /// @brief disabled for the same reason as the copy constructor.
         TcpStream& operator=(const TcpStream&) = delete;
 };
 
+/**
+ * @brief listens for and accepts incoming TCP connections
+ *
+ * Represents the server side of a TCP connection: binds to a local
+ * port (and optionally a specific local interface), listens for
+ * incoming connections, and hands back a TcpStream for each one
+ * accepted.
+ *
+ * owns its own listening socket descriptor, so it cannot be copied, only
+ * moved.
+ */
 class TcpAccepter {
     public:
+        /**
+         * @brief closes the listening socket, if still owned
+         */
         ~TcpAccepter();
 
-        // empty string meeans no need to bind to a particular interface but
-        // listen to all
+        /**
+         * @brief configures (but does not yet open) a listening socket.
+         *
+         * construction only records the desired port/address; the actual
+         * socket()/bind()/listen() calls happen in start(), so that
+         * failures there can be reported through a return code instead of
+         * needing to fail inside a constructor.
+         *
+         * @param port the local TCP port to listen on
+         * @param addr the local interface to bind to, as a string. An
+         *             empty string (the default) means "any interface"
+         *             rather than one specific local address
+         */
         TcpAccepter(int port, const char* addr="");
 
-        // this is for setting up the server and accepting connections from
-        // client device
+        /**
+         * @brief creates, binds, and begins listening on the socket.
+         * @return 0 on success, -1 on failure
+         */
         int       start();
+
+        /**
+         * @brief blocks until a client connects, then returns its stream
+         * @return a TcpStream wrapping the newly-accepted connection
+         */
         TcpStream accept();
 
     private:
-        int listen_sock_desc_;
-        in_addr_t local_ip_;
-        in_port_t local_port_;
-        bool is_listening_;
+        int listen_sock_desc_;  // listening socket fd (-1 = unowned)
+        in_addr_t local_ip_;    // local address bound to
+        in_port_t local_port_;  // local port being listened on
+        bool is_listening_;     // success of start()
 
-        // prevent accidental externsl calls for TcpAccepter with garbage
+        /// @brief disabled: a TcpAccepter must always be given a port.
         TcpAccepter() = delete;
 
+        /// @brief move constructor: transfers ownership of the listening
+        /// socket, same reasoning as TcpStream's move constructor.
         TcpAccepter(TcpAccepter&& other) noexcept;
+
+        /// @brief move assignment counterpart to the move constructor.
         TcpAccepter& operator=(TcpAccepter&& other) noexcept;
 
+        /// @brief disabled: would duplicate ownership of the listening fd.
         TcpAccepter(const TcpAccepter&) = delete;
+
+        /// @brief disabled for the same reason as the copy constructor.
         TcpAccepter& operator=(const TcpAccepter&) = delete;
 };
 
+/**
+ * @brief initiates outgoing TCP connections
+ *
+ * represents the client side of a TCP connection: resolves a target
+ * address, connects to it, and hands back a TcpStream for the new
+ * connection. Holds no state of its own (no member variables), so it
+ * needs no custom copy/move handling.
+ */
 class TcpConnector {
     public:
-        // this is for client device. connector needs port and takes server
-        // string (DNS, ip addr, etc.) and will resolve it.
+        /**
+         * @brief resolves @p server and connects to it on @p port
+         *
+         * @param port   the remote TCP port to connect to
+         * @param server the remote host, as a numeric IPv4 address
+         *               string. Resolved internally
+         *               via resolve_host()
+         * @return a TcpStream wrapping the new connection
+         */
         TcpStream connect(int port, const char* server);
 
     private:
-        int resolveHost(const char* host, struct in_addr* addr);
+        /**
+         * @brief converts a numeric IPv4 address string to binary form
+         *
+         * Thin wrapper around `inet_pton()`, translating its return
+         * convention (1 = success, 0 = bad input, -1 = system error)
+         * into the 0 = success / -1 = error convention used elsewhere
+         * in this file (matching bind()/connect()/listen()).
+         *
+         * @param host the address string to parse
+         * @param addr output parameter: filled in with the parsed
+         *             address on success
+         * @return 0 on success, -1 on failure
+         */
+        int resolve_host(const char* host, struct in_addr* addr);
 };
