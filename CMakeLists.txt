@@ -1,3 +1,7 @@
+# ---------------------------------------------------------------------------
+# general project setup
+# ---------------------------------------------------------------------------
+
 # declares the oldest CMake version allowed for the project. This particular
 # version was selected as it seems to be a safe floor with multiple projects
 # using this in practice
@@ -21,3 +25,34 @@ add_library(im_common STATIC
 )
 target_include_directories(im_common PUBLIC include)
 
+# ---------------------------------------------------------------------------
+# tests (GoogleTest, fetched at configure time so no system install is
+# required). Disable with -DIM_BUILD_TESTS=OFF if that's ever unwanted.
+# ---------------------------------------------------------------------------
+
+# tests link against pthread (std::thread) in addition to the library itself
+find_package(Threads REQUIRED)
+target_link_libraries(im_common PUBLIC Threads::Threads)
+
+option(IM_BUILD_TESTS "Build unit tests" ON)
+
+if(IM_BUILD_TESTS)
+    include(FetchContent)
+    FetchContent_Declare(
+        googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+    )
+    # keeps GoogleTest's own runtime settings from clashing with proj
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    enable_testing()
+
+    add_executable(unit_tests
+        tests/test_socket_util.cpp
+    )
+    target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
+
+    include(GoogleTest)
+    gtest_discover_tests(unit_tests)
+endif()
