@@ -1,1 +1,177 @@
 #include "net/socket_util.hpp"
+
+#include <arpa/inet.h>
+#include <cstring>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+
+int resolve_host(const char* host, struct in_addr* addr) {
+
+    // `&addr->s_addr` is the same as `&(addr->s_addr)`. `&` doesn't
+    // dereference addr but instead gets the pointer for s_addr
+    int err = inet_pton(AF_INET, host, &addr->s_addr);
+
+    // the conditional is for translating return codes
+    if (err != 1) return -1;
+    return 0;
+}
+
+/****************************************************************************
+ * TcpStream class
+ ****************************************************************************/
+
+TcpStream::~TcpStream() {
+    if (sock_desc_ != -1) close(sock_desc_);
+}
+
+TcpStream::TcpStream(int sock_desc, const struct sockaddr_in& addr)
+    : sock_desc_(sock_desc),
+      peer_ip_(addr.sin_addr.s_addr),
+      peer_port_(addr.sin_port)
+{}
+
+ssize_t TcpStream::send_all(char* buffer, size_t len) {
+
+    // a single send() may possibly accept only part of the buffer, so 
+    // progress is tracked across calls
+    int total_write = 0;     // bytes successfully sent so far
+    int bytes_remain = len;  // bytes still left to send
+    int n = 0;               // bytes accepted by the most recent send()
+
+    while (total_write < len) {
+
+        // resume from where the last call left off: `buffer+total_write` is
+        // the first unsent byte, and `bytes_remain` is how many are left
+        n = send(sock_desc_, (buffer+total_write), bytes_remain, 0);
+        if (n == -1) {
+            break;
+        }
+
+        // n may be less than bytes_remain; advance the offset and shrink the
+        // remainder by however much was actually sent
+        total_write += n;
+        bytes_remain -= n;
+    }
+
+    return total_write;
+}
+
+ssize_t TcpStream::recv_all(char* buffer, size_t len) {
+
+    size_t total_read = 0; // bytes received thus far
+
+    while (total_read < len) {
+        ssize_t bytes_received = recv(sock_desc_, (buffer+total_read),
+                                     (len-total_read), 0);
+
+        // recv() returns -1 on error and 0 if the peer closed the connection.
+        // both mean the full `len` bytes will never arrive, so give up
+        if (bytes_received <= 0) return -1;
+
+        total_read += bytes_received;
+    }
+
+    return total_read;
+}
+
+in_addr_t TcpStream::get_peer_ip() const {
+    return peer_ip_;
+}
+
+in_port_t TcpStream::get_peer_port() const {
+    return peer_port_;
+}
+
+/****************************************************************************
+ * TcpAccepter class
+ ****************************************************************************/
+
+TcpAccepter::~TcpAccepter() {
+    if (listen_sock_desc_ != -1) close(listen_sock_desc_);
+}
+
+TcpAccepter::TcpAccepter(int port, const char* addr) {
+
+    // in_addr is already a structure w a single member for storing 
+    // the resolved 32b ipv4 address
+    //
+    // should there be no addr provided, the assumption should be that any
+    // addr is fine
+    struct in_addr resolved_addr;
+    if (addr[0] == '\0') local_ip_ = INADDR_ANY;
+    else {
+        resolve_host(addr, &resolved_addr);
+        local_ip_ = resolved_addr.s_addr;
+    }
+
+    // htons converts computer byte order ot network byte order
+    TcpAccepter::local_port_ = htons(port);
+
+}
+
+int TcpAccepter::start(){
+
+    // AF_INET describes the address family as ipv4
+    TcpAccepter::listen_sock_desc_ = socket(AF_INET, SOCK_STREAM, 0);
+
+    struct sockaddr_in server_addr;
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_addr.s_addr = local_ip_;
+    server_addr.sin_port   = local_port_;
+
+    int bind_status = ::bind(listen_sock_desc_,
+                            (struct sockaddr*)&server_addr,
+                            sizeof(server_addr));
+
+    int listen_status = ::listen(listen_sock_desc_, 9);
+
+    return 0;
+}
+
+TcpStream TcpAccepter::accept() {
+
+    struct sockaddr_in client_addr{};
+    socklen_t addr_len = sizeof(client_addr);
+    int client_sock = ::accept(listen_sock_desc_,
+                              (struct sockaddr*)&client_addr,
+                              &addr_len);
+
+    // hands the created connection to TcpStream class
+    TcpStream stream(client_sock, client_addr);
+    return stream;
+}
+
+/****************************************************************************
+ * TcpConnector class
+ ****************************************************************************/
+
+TcpStream TcpConnector::connect(int port, const char* server) {
+
+    struct in_addr resolved_addr;
+    int status = resolve_host(server, &resolved_addr);
+
+    struct sockaddr_in server_addr;
+    memset(&server_addr, 0, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_addr.s_addr = resolved_addr.s_addr;
+    server_addr.sin_port   = htons(port);
+
+    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    // creates the actual connection given the information retrieved prior
+    //
+    // :: is needed as the class also has a `connect` method when kernel's 
+    // connect(). Additionally, need to cast `server_addr` bc connect() expects
+    // a generic struct rather than one defined by `sockaddr_in`
+    int connect_status = ::connect(server_fd,
+                                  (struct sockaddr*)&server_addr,
+                                  sizeof(server_addr));
+
+    // hands the created connection to TcpStream class
+    TcpStream stream(server_fd, server_addr);
+    return stream;
+}
+
