@@ -2,6 +2,21 @@
 
 #include <netinet/in.h>
 
+/**
+ * @brief converts a numeric IPv4 address string to binary form
+ *
+ * Thin wrapper around `inet_pton()`, translating its return
+ * convention (1 = success, 0 = bad input, -1 = system error)
+ * into the 0 = success / -1 = error convention used elsewhere
+ * in this file (matching bind()/connect()/listen()).
+ *
+ * @param host the address string to parse
+ * @param addr output parameter: filled in with the parsed
+ *             address on success
+ * @return 0 on success, -1 on failure
+ */
+int resolve_host(const char* host, struct in_addr* addr);
+
 class TcpAccepter;
 class TcpConnector;
 
@@ -194,20 +209,4 @@ class TcpConnector {
          * @return a TcpStream wrapping the new connection
          */
         TcpStream connect(int port, const char* server);
-
-    private:
-        /**
-         * @brief converts a numeric IPv4 address string to binary form
-         *
-         * Thin wrapper around `inet_pton()`, translating its return
-         * convention (1 = success, 0 = bad input, -1 = system error)
-         * into the 0 = success / -1 = error convention used elsewhere
-         * in this file (matching bind()/connect()/listen()).
-         *
-         * @param host the address string to parse
-         * @param addr output parameter: filled in with the parsed
-         *             address on success
-         * @return 0 on success, -1 on failure
-         */
-        int resolve_host(const char* host, struct in_addr* addr);
 };
