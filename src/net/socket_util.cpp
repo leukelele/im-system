@@ -16,7 +16,7 @@ int resolve_host(const char* host, struct in_addr* addr) {
     // the conditional is for translating return codes
     if (err != 1) return -1;
     return 0;
-}
+}   // resolve_host
 
 /****************************************************************************
  * TcpStream class
@@ -24,13 +24,13 @@ int resolve_host(const char* host, struct in_addr* addr) {
 
 TcpStream::~TcpStream() {
     if (sock_desc_ != -1) close(sock_desc_);
-}
+}   // ~TcpStream
 
 TcpStream::TcpStream(int sock_desc, const struct sockaddr_in& addr)
     : sock_desc_(sock_desc),
       peer_ip_(addr.sin_addr.s_addr),
       peer_port_(addr.sin_port)
-{}
+{}  // TcpStream
 
 ssize_t TcpStream::send_all(char* buffer, size_t len) {
 
@@ -56,7 +56,7 @@ ssize_t TcpStream::send_all(char* buffer, size_t len) {
     }
 
     return total_write;
-}
+}   // send_all
 
 ssize_t TcpStream::recv_all(char* buffer, size_t len) {
 
@@ -74,15 +74,15 @@ ssize_t TcpStream::recv_all(char* buffer, size_t len) {
     }
 
     return total_read;
-}
+}   // recv_all
 
 in_addr_t TcpStream::get_peer_ip() const {
     return peer_ip_;
-}
+}   // get_peer_ip
 
 in_port_t TcpStream::get_peer_port() const {
     return peer_port_;
-}
+}   // get_peer_port
 
 /****************************************************************************
  * TcpAccepter class
@@ -90,9 +90,11 @@ in_port_t TcpStream::get_peer_port() const {
 
 TcpAccepter::~TcpAccepter() {
     if (listen_sock_desc_ != -1) close(listen_sock_desc_);
-}
+}   // TcpAccepter::~TcpAccepter
 
 TcpAccepter::TcpAccepter(int port, const char* addr) {
+
+    TcpAccepter::listen_sock_desc_ = -1;    // listening socket not yet in use
 
     // in_addr is already a structure w a single member for storing 
     // the resolved 32b ipv4 address
@@ -106,15 +108,16 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
         local_ip_ = resolved_addr.s_addr;
     }
 
-    // htons converts computer byte order ot network byte order
-    TcpAccepter::local_port_ = htons(port);
+    TcpAccepter::local_port_ = htons(port); // converts computer byte order ot
+                                            // network byte order
+    TcpAccepter::is_listening_ = false;
+}   // TcpAccepter::TcpAccepter
 
-}
-
-int TcpAccepter::start(){
+int TcpAccepter::start() {
 
     // AF_INET describes the address family as ipv4
     TcpAccepter::listen_sock_desc_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_sock_desc_ == -1) return -1;
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
@@ -125,11 +128,15 @@ int TcpAccepter::start(){
     int bind_status = ::bind(listen_sock_desc_,
                             (struct sockaddr*)&server_addr,
                             sizeof(server_addr));
+    if (bind_status == -1) return -1;
 
     int listen_status = ::listen(listen_sock_desc_, 9);
+    if (listen_status == -1) return -1;
+
+    TcpAccepter::is_listening_ = true;
 
     return 0;
-}
+}   // TcpAccepter::start
 
 TcpStream TcpAccepter::accept() {
 
@@ -142,7 +149,7 @@ TcpStream TcpAccepter::accept() {
     // hands the created connection to TcpStream class
     TcpStream stream(client_sock, client_addr);
     return stream;
-}
+}   // TcpAccepter::accept
 
 /****************************************************************************
  * TcpConnector class
@@ -173,5 +180,4 @@ TcpStream TcpConnector::connect(int port, const char* server) {
     // hands the created connection to TcpStream class
     TcpStream stream(server_fd, server_addr);
     return stream;
-}
-
+}   // TcpConnector::connect
