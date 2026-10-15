@@ -41,11 +41,28 @@ class TcpStream {
          */
         ~TcpStream();
 
+        /**
+         * @brief move constructor: transfers ownership of the socket
+         *
+         * Steals @p stream's socket descriptor and peer info, then leaves
+         * @p stream in an empty state (sock_desc_ == -1) so its destructor
+         * does not also try to close the same descriptor.
+         *
+         * marked `noexcept` so standard containers will prefer moving
+         * TcpStream over copying it; copying is deleted below, so this is the
+         * only way to relocate one.
+         */
+        TcpStream(TcpStream&& stream) noexcept;
+
+        /// @brief move assignment: same transfer-of-ownership as the move
+        /// constructor, but into an already-existing TcpStream.
+        TcpStream& operator=(TcpStream&& stream) noexcept;
+
         // the only classes allowed to construct a TcpStream.
         friend class TcpAccepter;
         friend class TcpConnector;
 
-        ssize_t send_all(char* buffer, size_t len);
+        ssize_t send_all(const char* buffer, size_t len);
         ssize_t recv_all(char* buffer, size_t len);
 
         /**
@@ -87,23 +104,6 @@ class TcpStream {
          *                  const reference to avoid copying the struct.
          */
         TcpStream(int sock_desc, const struct sockaddr_in& addr);
-
-        /**
-         * @brief move constructor: transfers ownership of the socket
-         *
-         * Steals @p stream's socket descriptor and peer info, then leaves
-         * @p stream in an empty state (sock_desc_ == -1) so its destructor
-         * does not also try to close the same descriptor.
-         *
-         * marked `noexcept` so standard containers will prefer moving
-         * TcpStream over copying it; copying is deleted below, so this is the
-         * only way to relocate one.
-         */
-        TcpStream(TcpStream&& stream) noexcept;
-
-        /// @brief move assignment: same transfer-of-ownership as the move
-        /// constructor, but into an already-existing TcpStream.
-        TcpStream& operator=(TcpStream&& stream) noexcept;
 
         /**
          * @brief disabled: copying would duplicate ownership of one fd

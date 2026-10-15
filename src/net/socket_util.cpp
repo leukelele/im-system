@@ -51,13 +51,30 @@ TcpStream::TcpStream(int sock_desc, const struct sockaddr_in& addr)
       peer_port_(addr.sin_port)
 {}  // TcpStream
 
-ssize_t TcpStream::send_all(char* buffer, size_t len) {
+TcpStream::TcpStream(TcpStream&& other) noexcept
+    : sock_desc_(other.sock_desc_),
+      peer_ip_(other.peer_ip_),
+      peer_port_(other.peer_port_)
+{other.sock_desc_ = -1;}    // TcpStream::TcpStream
+
+TcpStream& TcpStream::operator=(TcpStream&& other) noexcept {
+    if (this != &other) {
+        if (sock_desc_ != -1) close(sock_desc_);
+        sock_desc_ = other.sock_desc_;
+        peer_ip_ = other.peer_ip_;
+        peer_port_ = other.peer_port_;
+        other.sock_desc_ = -1;
+    }
+    return *this;
+}   // TcpStream::operator
+
+ssize_t TcpStream::send_all(const char* buffer, size_t len) {
 
     // a single send() may possibly accept only part of the buffer, so 
     // progress is tracked across calls
-    int total_write = 0;     // bytes successfully sent so far
-    int bytes_remain = len;  // bytes still left to send
-    int n = 0;               // bytes accepted by the most recent send()
+    size_t total_write = 0;     // bytes successfully sent so far
+    size_t bytes_remain = len;  // bytes still left to send
+    ssize_t n = 0;              // bytes accepted by the most recent send()
 
     while (total_write < len) {
 
@@ -70,11 +87,11 @@ ssize_t TcpStream::send_all(char* buffer, size_t len) {
 
         // n may be less than bytes_remain; advance the offset and shrink the
         // remainder by however much was actually sent
-        total_write += n;
-        bytes_remain -= n;
+        total_write += static_cast<size_t>(n);
+        bytes_remain -= static_cast<size_t>(n);
     }
 
-    return total_write;
+    return static_cast<ssize_t>(total_write);
 }   // send_all
 
 ssize_t TcpStream::recv_all(char* buffer, size_t len) {
@@ -104,23 +121,6 @@ in_port_t TcpStream::get_peer_port() const {
 }   // get_peer_port
 
 
-TcpStream::TcpStream(TcpStream&& other) noexcept
-    : sock_desc_(other.sock_desc_),
-      peer_ip_(other.peer_ip_),
-      peer_port_(other.peer_port_)
-{other.sock_desc_ = -1;}    // TcpStream::TcpStream
-
-TcpStream& TcpStream::operator=(TcpStream&& other) noexcept {
-    if (this != &other) {
-        if (sock_desc_ != -1) close(sock_desc_);
-        sock_desc_ = other.sock_desc_;
-        peer_ip_ = other.peer_ip_;
-        peer_port_ = other.peer_port_;
-        other.sock_desc_ = -1;
-    }
-    return *this;
-}   // TcpStream::operator
-
 /****************************************************************************
  * TcpAccepter class
  ****************************************************************************/
@@ -147,7 +147,7 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
         local_ip_ = resolved_addr.s_addr;
     }
 
-    TcpAccepter::local_port_ = htons(port); // converts computer byte order ot
+    TcpAccepter::local_port_ = htons(static_cast<uint16_t>(port)); // converts computer byte order ot
                                             // network byte order
     TcpAccepter::is_listening_ = false;
 }   // TcpAccepter::TcpAccepter
@@ -200,6 +200,7 @@ TcpStream TcpAccepter::accept() {
     return stream;
 }   // TcpAccepter::accept
 
+
 /****************************************************************************
  * TcpConnector class
  ****************************************************************************/
@@ -216,26 +217,22 @@ TcpStream TcpConnector::connect(int port, const char* server) {
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = resolved_addr.s_addr;
-    server_addr.sin_port   = htons(port);
+    server_addr.sin_port   = htons(static_cast<uint16_t>(port));
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd == -1)
         throw std::system_error(errno, std::generic_category(), "socket");
-
-    if (::connect(server_fd, (struct sockaddr*)&server_addr,
-                  sizeof(server_addr)) == -1) {
-        close_preserving_errno(server_fd);
-        throw std::system_error(errno, std::generic_category(), "connect");
-    }
 
     // creates the actual connection given the information retrieved prior
     //
     // :: is needed as the class also has a `connect` method when kernel's 
     // connect(). Additionally, need to cast `server_addr` bc connect() expects
     // a generic struct rather than one defined by `sockaddr_in`
-    int connect_status = ::connect(server_fd,
-                                  (struct sockaddr*)&server_addr,
-                                  sizeof(server_addr));
+    if (::connect(server_fd, (struct sockaddr*)&server_addr,
+                  sizeof(server_addr)) == -1) {
+        close_preserving_errno(server_fd);
+        throw std::system_error(errno, std::generic_category(), "connect");
+    }
 
     // hands the created connection to TcpStream class
     TcpStream stream(server_fd, server_addr);
