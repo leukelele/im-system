@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
+#include <stdexcept>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -30,7 +31,8 @@ int resolve_host(const char* host, struct in_addr* addr) {
     // dereference addr but instead gets the pointer for s_addr
     int err = inet_pton(AF_INET, host, &addr->s_addr);
 
-    // the conditional is for translating return codes
+    // the conditional is for translating return codes; success for inet_pton
+    // is 1 upon sucess
     if (err != 1) return -1;
     return 0;
 }   // resolve_host
@@ -118,12 +120,16 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
     //
     // should there be no addr provided, the assumption should be that any
     // addr is fine
+    int resolve_status;
     struct in_addr resolved_addr;
     if (addr[0] == '\0') local_ip_ = INADDR_ANY;
     else {
-        resolve_host(addr, &resolved_addr);
+        resolve_status = resolve_host(addr, &resolved_addr);
         local_ip_ = resolved_addr.s_addr;
     }
+
+    if (resolve_status != 0) throw
+        std::invalid_argument("connect(): invalid IPv4 address");
 
     TcpAccepter::local_port_ = htons(port); // converts computer byte order ot
                                             // network byte order
@@ -182,7 +188,9 @@ TcpStream TcpAccepter::accept() {
 TcpStream TcpConnector::connect(int port, const char* server) {
 
     struct in_addr resolved_addr;
-    int status = resolve_host(server, &resolved_addr);
+    int resolve_status = resolve_host(server, &resolved_addr);
+    if (resolve_status != 0) throw
+        std::invalid_argument("connect(): invalid IPv4 address");
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
