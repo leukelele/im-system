@@ -4,7 +4,7 @@
 #include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
-#include <stdexcept>
+#include <system_error>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -103,6 +103,24 @@ in_port_t TcpStream::get_peer_port() const {
     return peer_port_;
 }   // get_peer_port
 
+
+TcpStream::TcpStream(TcpStream&& other) noexcept
+    : sock_desc_(other.sock_desc_),
+      peer_ip_(other.peer_ip_),
+      peer_port_(other.peer_port_)
+{other.sock_desc_ = -1;}    // TcpStream::TcpStream
+
+TcpStream& TcpStream::operator=(TcpStream&& other) noexcept {
+    if (this != &other) {
+        if (sock_desc_ != -1) close(sock_desc_);
+        sock_desc_ = other.sock_desc_;
+        peer_ip_ = other.peer_ip_;
+        peer_port_ = other.peer_port_;
+        other.sock_desc_ = -1;
+    }
+    return *this;
+}   // TcpStream::operator
+
 /****************************************************************************
  * TcpAccepter class
  ****************************************************************************/
@@ -120,16 +138,14 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
     //
     // should there be no addr provided, the assumption should be that any
     // addr is fine
-    int resolve_status;
     struct in_addr resolved_addr;
     if (addr[0] == '\0') local_ip_ = INADDR_ANY;
     else {
-        resolve_status = resolve_host(addr, &resolved_addr);
+        if (resolve_host(addr, &resolved_addr) != 0)
+            throw std::system_error(EINVAL, std::generic_category(),
+                                    "TcpAccepter: invalid IPv4 address");
         local_ip_ = resolved_addr.s_addr;
     }
-
-    if (resolve_status != 0) throw
-        std::invalid_argument("connect(): invalid IPv4 address");
 
     TcpAccepter::local_port_ = htons(port); // converts computer byte order ot
                                             // network byte order
@@ -176,6 +192,9 @@ TcpStream TcpAccepter::accept() {
                               (struct sockaddr*)&client_addr,
                               &addr_len);
 
+      if (client_sock == -1)
+          throw std::system_error(errno, std::generic_category(), "accept");
+
     // hands the created connection to TcpStream class
     TcpStream stream(client_sock, client_addr);
     return stream;
@@ -189,8 +208,9 @@ TcpStream TcpConnector::connect(int port, const char* server) {
 
     struct in_addr resolved_addr;
     int resolve_status = resolve_host(server, &resolved_addr);
-    if (resolve_status != 0) throw
-        std::invalid_argument("connect(): invalid IPv4 address");
+    if (resolve_status != 0)
+        throw std::system_error(EINVAL, std::generic_category(),
+                                "connect(): invalid IPv4 address");
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof(server_addr));
@@ -199,6 +219,14 @@ TcpStream TcpConnector::connect(int port, const char* server) {
     server_addr.sin_port   = htons(port);
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_fd == -1)
+        throw std::system_error(errno, std::generic_category(), "socket");
+
+    if (::connect(server_fd, (struct sockaddr*)&server_addr,
+                  sizeof(server_addr)) == -1) {
+        close_preserving_errno(server_fd);
+        throw std::system_error(errno, std::generic_category(), "connect");
+    }
 
     // creates the actual connection given the information retrieved prior
     //
