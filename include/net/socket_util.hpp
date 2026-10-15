@@ -156,6 +156,11 @@ class TcpAccepter {
 
         /**
          * @brief creates, binds, and begins listening on the socket.
+         *
+         * on failure, any socket opened along the way is closed and `errno`
+         * holds the reason (e.g. EADDRINUSE if the port is already taken),
+         * so callers can report it with `strerror(errno)`.
+         *
          * @return 0 on success, -1 on failure
          */
         int       start();

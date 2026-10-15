@@ -1,10 +1,27 @@
 #include "net/socket_util.hpp"
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <cstring>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+namespace {
+
+// closes `fd` and marks it unowned (-1) without disturbing `errno`
+//
+// a failed syscall leaves its reason in `errno`, and close() may overwrite
+// it. callers that clean up on a failure path use this so that whoever
+// receives the -1 can still read the original cause (e.g. EADDRINUSE).
+void close_preserving_errno(int& fd) {
+    int saved_errno = errno;
+    close(fd);
+    fd = -1;
+    errno = saved_errno;
+}   // close_preserving_errno
+
+} // namespace
 
 
 int resolve_host(const char* host, struct in_addr* addr) {
@@ -128,10 +145,17 @@ int TcpAccepter::start() {
     int bind_status = ::bind(listen_sock_desc_,
                             (struct sockaddr*)&server_addr,
                             sizeof(server_addr));
-    if (bind_status == -1) return -1;
+    if (bind_status == -1) {
+        // release the socket but keep errno intact for the caller
+        close_preserving_errno(listen_sock_desc_);
+        return -1;
+    }
 
     int listen_status = ::listen(listen_sock_desc_, 9);
-    if (listen_status == -1) return -1;
+    if (listen_status == -1) {
+        close_preserving_errno(listen_sock_desc_);
+        return -1;
+    }
 
     TcpAccepter::is_listening_ = true;
 
