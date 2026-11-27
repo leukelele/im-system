@@ -38,19 +38,34 @@ constexpr uint32_t MSG_MAX_BODY = 64 * 1024;    // larger lengths are rejected
  * for a valid type.
  */
 enum class MsgType : uint8_t {
+    // login (client <-> server), report Fig. 1
     LOGIN1 = 1,   // client -> server: name, DH value, nonce
     LOGIN2,       // server -> client: DH value, nonce
-    LOGIN3,       // client -> server: signature
+    LOGIN3,       // client -> server: signature over "auth" transcript
+
+    // chat setup (client <-> server, protected), report Fig. 2
     LIST,         // client -> server: ask for available users
-    USERS,        // server -> client: list of users
+    USERS,        // server -> client: list of available users
     REQUEST,      // client -> server: chat with <user>
     INVITE,       // server -> client: <user> wants to chat, session ID
     ACCEPT,       // client -> server: yes, with listening port
     DECLINE,      // client -> server: no
-    READY,        // server -> client: session ID (+ endpoint)
-    CHAT,         // client <-> client: text message
-    END,          // client <-> client / server: chat over
-    MOVE,         // client <-> client: new endpoint
+    READY,        // server -> client: session ID (+ peer endpoint for A)
+    CHAT_FAILED,  // server -> client: declined, busy, or timed out
+
+    // direct connection (client <-> client), report Fig. 3
+    DIRECT1,      // A -> B: session ID, name, DH value, nonce
+    DIRECT2,      // B -> A: DH value, nonce, signature over "chat" transcript
+    DIRECT3,      // A -> B: signature over "chat" transcript
+
+    // protected chat (client <-> client), report Figs. 4 and 5
+    CHAT,         // text message
+    END,          // chat over (to partner, and to server)
+
+    // moving a chat (client <-> client), report Fig. 6
+    MOVE,         // mover -> peer: new endpoint (old connection, protected)
+    RESUME1,      // peer -> mover: nonce, tag (new connection)
+    RESUME2,      // mover -> peer: nonce, tag (new connection)
 };
 
 /**
