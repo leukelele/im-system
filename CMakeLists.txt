@@ -22,6 +22,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # add library target for CMakeLists to be aware of
 add_library(im_common STATIC
     src/net/socket_util.cpp
+    src/net/message.cpp
 )
 target_include_directories(im_common PUBLIC include)
 
@@ -50,6 +51,7 @@ if(IM_BUILD_TESTS)
 
     add_executable(unit_tests
         tests/test_socket_util.cpp
+        tests/test_message.cpp
     )
     target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
 
