@@ -155,8 +155,9 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
         local_ip_ = resolved_addr.s_addr;
     }
 
-    TcpAccepter::local_port_ = htons(static_cast<uint16_t>(port)); // converts computer byte order ot
-                                            // network byte order
+    // converts computer byte order ot network byte order
+    TcpAccepter::local_port_ = htons(static_cast<uint16_t>(port));
+
     TcpAccepter::is_listening_ = false;
 }   // TcpAccepter::TcpAccepter
 
@@ -193,11 +194,22 @@ int TcpAccepter::start() {
     server_addr.sin_addr.s_addr = local_ip_;
     server_addr.sin_port   = local_port_;
 
+    int reuse_addr = 1;     // enable SO_REUSEADDR
+    int sockopt_status = setsockopt(listen_sock_desc_,
+                                    SOL_SOCKET,
+                                    SO_REUSEADDR,
+                                    &reuse_addr,
+                                    sizeof(reuse_addr));
+    if (sockopt_status == -1) {
+        // release the socket but keep errno intact for the caller
+        close_preserving_errno(listen_sock_desc_);
+        return -1;
+    }
+
     int bind_status = ::bind(listen_sock_desc_,
                             (struct sockaddr*)&server_addr,
                             sizeof(server_addr));
     if (bind_status == -1) {
-        // release the socket but keep errno intact for the caller
         close_preserving_errno(listen_sock_desc_);
         return -1;
     }
