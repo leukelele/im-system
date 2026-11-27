@@ -62,7 +62,17 @@ class TcpStream {
         friend class TcpAccepter;
         friend class TcpConnector;
 
+        /**
+         * @brief writes all @p len bytes, looping over partial send()s
+         * @return @p len on success, -1 on error (errno holds the reason)
+         */
         ssize_t send_all(const char* buffer, size_t len);
+
+        /**
+         * @brief reads exactly @p len bytes, looping over partial recv()s
+         * @return @p len on success, 0 if the peer closed cleanly before
+         *         any byte arrived, -1 on error or a close mid-message
+         */
         ssize_t recv_all(char* buffer, size_t len);
 
         /**
@@ -171,6 +181,13 @@ class TcpAccepter {
          */
         TcpStream accept();
 
+        /// @brief move constructor: transfers ownership of the listening
+        /// socket, same reasoning as TcpStream's move constructor.
+        TcpAccepter(TcpAccepter&& other) noexcept;
+
+        /// @brief move assignment counterpart to the move constructor.
+        TcpAccepter& operator=(TcpAccepter&& other) noexcept;
+
     private:
         int listen_sock_desc_;  // listening socket fd (-1 = unowned)
         in_addr_t local_ip_;    // local address bound to
@@ -179,13 +196,6 @@ class TcpAccepter {
 
         /// @brief disabled: a TcpAccepter must always be given a port.
         TcpAccepter() = delete;
-
-        /// @brief move constructor: transfers ownership of the listening
-        /// socket, same reasoning as TcpStream's move constructor.
-        TcpAccepter(TcpAccepter&& other) noexcept;
-
-        /// @brief move assignment counterpart to the move constructor.
-        TcpAccepter& operator=(TcpAccepter&& other) noexcept;
 
         /// @brief disabled: would duplicate ownership of the listening fd.
         TcpAccepter(const TcpAccepter&) = delete;
