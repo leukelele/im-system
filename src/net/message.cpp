@@ -9,11 +9,11 @@ namespace {
 // checks that a raw type byte from the wire names a real MsgType
 //
 // a byte outside the enum's range would otherwise be cast into a MsgType that
-// matches no case anywhere. LOGIN1 is the first value and MOVE the last, so
-// this must be updated whenever a type is added after MOVE.
+// matches no case anywhere. LOGIN1 is the first value and RESUME2 the last,
+// so this must be updated whenever a type is added after RESUME2.
 bool is_known_type(uint8_t raw) {
     return raw >= static_cast<uint8_t>(MsgType::LOGIN1) &&
-           raw <= static_cast<uint8_t>(MsgType::MOVE);
+           raw <= static_cast<uint8_t>(MsgType::RESUME2);
 }   // is_known_type
 
 } // namespace
