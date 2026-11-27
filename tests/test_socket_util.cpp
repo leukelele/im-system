@@ -129,6 +129,51 @@ TEST(SocketUtil, RecvAllFailsOnEarlyPeerClose) {
     EXPECT_EQ(result_future.get(), -1);
 }
 
+// a peer that closes without sending anything is a clean disconnect, which
+// recv_all() reports as 0 so it can be told apart from a real error (-1).
+TEST(SocketUtil, RecvAllReturnsZeroOnCleanPeerClose) {
+    const int port = 50504;
+
+    TcpAccepter accepter(port);
+    ASSERT_EQ(accepter.start(), 0);
+
+    std::promise<ssize_t> result_promise;
+    auto result_future = result_promise.get_future();
+
+    std::thread server_thread([&]() {
+        TcpStream server_stream = accepter.accept();
+        char buf[16];
+        result_promise.set_value(server_stream.recv_all(buf, sizeof(buf)));
+    });
+
+    {
+        TcpConnector connector;
+        TcpStream client_stream = connector.connect(port, "127.0.0.1");
+    }
+
+    server_thread.join();
+    EXPECT_EQ(result_future.get(), 0);
+}
+
+// a moved-to TcpAccepter must keep listening, and the moved-from one must not
+// close the descriptor it no longer owns.
+TEST(SocketUtil, MovedAccepterStillAccepts) {
+    const int port = 50505;
+
+    TcpAccepter original(port);
+    ASSERT_EQ(original.start(), 0);
+    TcpAccepter moved(std::move(original));
+
+    std::thread client_thread([&]() {
+        TcpConnector connector;
+        TcpStream client_stream = connector.connect(port, "127.0.0.1");
+    });
+
+    TcpStream server_stream = moved.accept();
+    client_thread.join();
+    SUCCEED();
+}
+
 // get_peer_ip()/get_peer_port() on the server side should reflect the
 // client's actual loopback address and the port the socket connected from.
 TEST(SocketUtil, ServerSeesClientLoopbackAddress) {
