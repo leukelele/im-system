@@ -80,10 +80,15 @@ ssize_t TcpStream::send_all(const char* buffer, size_t len) {
 
         // resume from where the last call left off: `buffer+total_write` is
         // the first unsent byte, and `bytes_remain` is how many are left
-        n = send(sock_desc_, (buffer+total_write), bytes_remain, 0);
-        if (n == -1) {
-            break;
-        }
+        //
+        // MSG_NOSIGNAL: writing to a peer that already closed normally raises
+        // SIGPIPE, which kills the whole process by default. with this flag,
+        // send() instead returns -1 with errno set to EPIPE
+        n = send(sock_desc_, (buffer+total_write), bytes_remain, MSG_NOSIGNAL);
+
+        // a failure means the full `len` bytes will never be sent, so report
+        // -1 rather than a partial count; errno holds the reason
+        if (n == -1) return -1;
 
         // n may be less than bytes_remain; advance the offset and shrink the
         // remainder by however much was actually sent
@@ -103,7 +108,10 @@ ssize_t TcpStream::recv_all(char* buffer, size_t len) {
                                      (len-total_read), 0);
 
         // recv() returns -1 on error and 0 if the peer closed the connection.
-        // both mean the full `len` bytes will never arrive, so give up
+        // a close before any byte of this request arrived is a clean
+        // disconnect (0); anything else means the full `len` bytes will never
+        // arrive, so give up
+        if (bytes_received == 0 && total_read == 0) return 0;
         if (bytes_received <= 0) return -1;
 
         total_read += bytes_received;
@@ -151,6 +159,27 @@ TcpAccepter::TcpAccepter(int port, const char* addr) {
                                             // network byte order
     TcpAccepter::is_listening_ = false;
 }   // TcpAccepter::TcpAccepter
+
+TcpAccepter::TcpAccepter(TcpAccepter&& other) noexcept
+    : listen_sock_desc_(other.listen_sock_desc_),
+      local_ip_(other.local_ip_),
+      local_port_(other.local_port_),
+      is_listening_(other.is_listening_)
+{other.listen_sock_desc_ = -1; other.is_listening_ = false;}
+                                                // TcpAccepter::TcpAccepter
+
+TcpAccepter& TcpAccepter::operator=(TcpAccepter&& other) noexcept {
+    if (this != &other) {
+        if (listen_sock_desc_ != -1) close(listen_sock_desc_);
+        listen_sock_desc_ = other.listen_sock_desc_;
+        local_ip_ = other.local_ip_;
+        local_port_ = other.local_port_;
+        is_listening_ = other.is_listening_;
+        other.listen_sock_desc_ = -1;
+        other.is_listening_ = false;
+    }
+    return *this;
+}   // TcpAccepter::operator
 
 int TcpAccepter::start() {
 
