@@ -23,6 +23,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_library(im_common STATIC
     src/net/socket_util.cpp
     src/net/message.cpp
+    src/net/codec.cpp
 )
 target_include_directories(im_common PUBLIC include)
 
