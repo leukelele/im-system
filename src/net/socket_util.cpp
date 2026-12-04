@@ -128,6 +128,18 @@ in_port_t TcpStream::get_peer_port() const {
     return peer_port_;
 }   // get_peer_port
 
+int TcpStream::shutdown() {
+
+    // SHUT_RDWR rather than close(): closing a descriptor another thread is
+    // reading from is a race (the number could be reused), shutting it down
+    // is not
+    if (sock_desc_ == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    return ::shutdown(sock_desc_, SHUT_RDWR);
+}   // TcpStream::shutdown
+
 
 /****************************************************************************
  * TcpAccepter class
@@ -240,6 +252,19 @@ TcpStream TcpAccepter::accept() {
     TcpStream stream(client_sock, client_addr);
     return stream;
 }   // TcpAccepter::accept
+
+int TcpAccepter::stop() {
+
+    if (listen_sock_desc_ == -1) {
+        errno = EBADF;
+        return -1;
+    }
+
+    // on linux, shutdown() on a listening socket wakes a blocked accept()
+    // with EINVAL, which close() alone is not guaranteed to do
+    is_listening_ = false;
+    return ::shutdown(listen_sock_desc_, SHUT_RDWR);
+}   // TcpAccepter::stop
 
 
 /****************************************************************************

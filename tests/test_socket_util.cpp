@@ -177,7 +177,7 @@ TEST(SocketUtil, MovedAccepterStillAccepts) {
 // get_peer_ip()/get_peer_port() on the server side should reflect the
 // client's actual loopback address and the port the socket connected from.
 TEST(SocketUtil, ServerSeesClientLoopbackAddress) {
-    const int port = 50504;
+    const int port = 50506;
 
     TcpAccepter accepter(port);
     ASSERT_EQ(accepter.start(), 0);

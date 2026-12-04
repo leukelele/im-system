@@ -87,6 +87,17 @@ class TcpStream {
          */
         in_port_t get_peer_port() const;
 
+        /**
+         * @brief shuts down both directions of the connection
+         *
+         * unlike close(), this is safe while another thread is blocked in
+         * recv_all() on the same stream: that call wakes up and returns 0
+         * or -1. the descriptor itself is still closed by the destructor.
+         *
+         * @return 0 on success, -1 on failure (errno holds the reason)
+         */
+        int shutdown();
+
     private:
         int sock_desc_;         // socket descriptor (-1 if moved-from/unowned)
         in_addr_t peer_ip_;     // peer's IPv4 address in byte order
@@ -180,6 +191,16 @@ class TcpAccepter {
          * @return a TcpStream wrapping the newly-accepted connection
          */
         TcpStream accept();
+
+        /**
+         * @brief wakes up any thread blocked in accept() and stops listening
+         *
+         * the blocked accept() then throws, which lets a listener thread
+         * leave its loop. the descriptor itself is closed by the destructor.
+         *
+         * @return 0 on success, -1 on failure (errno holds the reason)
+         */
+        int stop();
 
         /// @brief move constructor: transfers ownership of the listening
         /// socket, same reasoning as TcpStream's move constructor.

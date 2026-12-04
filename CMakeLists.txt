@@ -27,6 +27,13 @@ add_library(im_common STATIC
 )
 target_include_directories(im_common PUBLIC include)
 
+# the two programs; both share the framing and socket code in im_common
+add_executable(im_server src/server/main.cpp)
+target_link_libraries(im_server PRIVATE im_common)
+
+add_executable(im_client src/client/main.cpp)
+target_link_libraries(im_client PRIVATE im_common)
+
 # ---------------------------------------------------------------------------
 # tests (GoogleTest, fetched at configure time so no system install is
 # required). Disable with -DIM_BUILD_TESTS=OFF if that's ever unwanted.
@@ -53,6 +60,7 @@ if(IM_BUILD_TESTS)
     add_executable(unit_tests
         tests/test_socket_util.cpp
         tests/test_message.cpp
+        tests/test_codec.cpp
     )
     target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
 
