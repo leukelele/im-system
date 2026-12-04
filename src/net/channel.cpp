@@ -323,6 +323,13 @@ in_addr_t Channel::peer_ip() const {
     return send_stream_->get_peer_ip();
 }   // peer_ip
 
+int Channel::local_port() const {
+    // under the lock, so a switch_stream() on another thread can't drop the
+    // stream while we read it
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    return send_stream_->local_port();
+}   // local_port
+
 int Channel::shutdown() {
     std::lock_guard<std::mutex> lock(streams_mutex_);
     int rc = send_stream_->shutdown();

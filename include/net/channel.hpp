@@ -219,6 +219,11 @@ class Channel {
         ///        connection
         in_addr_t peer_ip() const;
 
+        /// @brief our own port on the current connection (host order), or
+        ///        -1 if it can't be read; e.g. which port a rejected record
+        ///        came in on (step 8)
+        int local_port() const;
+
         /**
          * @brief shuts down every socket the channel holds, waking a reader
          *        blocked in recv(); for ending the chat
@@ -235,10 +240,6 @@ class Channel {
 
         /// @brief key for choosing move ports and tagging RESUME1/2
         const std::vector<uint8_t>& moving_key() const { return keys_.moving; }
-
-        /// @brief the current connection (the one sends go out on). after a
-        ///        move this is a different object, so don't hold on to it
-        TcpStream& stream() { return *send_stream_; }
 
         /**
          * @brief wipes the keys; later send()/recv() fail with ENOTCONN
