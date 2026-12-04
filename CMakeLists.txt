@@ -24,8 +24,14 @@ add_library(im_common STATIC
     src/net/socket_util.cpp
     src/net/message.cpp
     src/net/codec.cpp
+    src/crypto/crypto.cpp
 )
 target_include_directories(im_common PUBLIC include)
+
+# only libcrypto is needed (EVP / BIGNUM / HMAC); libssl (tls) is never
+# linked, since the spec forbids a ready-made secure transport
+find_package(OpenSSL REQUIRED)
+target_link_libraries(im_common PUBLIC OpenSSL::Crypto)
 
 # the two programs; both share the framing and socket code in im_common
 add_executable(im_server src/server/main.cpp)
@@ -61,6 +67,7 @@ if(IM_BUILD_TESTS)
         tests/test_socket_util.cpp
         tests/test_message.cpp
         tests/test_codec.cpp
+        tests/test_crypto.cpp
     )
     target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
 
