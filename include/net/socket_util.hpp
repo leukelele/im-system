@@ -99,15 +99,25 @@ class TcpStream {
         int shutdown();
 
         /**
-         * @brief makes recv_all() give up after @p seconds of silence
+         * @brief shuts down only our sending direction (a half-close)
          *
-         * used while a handshake is in progress, so a peer that connects
-         * and then says nothing can't hold a thread forever. on timeout,
-         * recv_all() returns -1 with errno EAGAIN. 0 turns the limit off.
+         * the peer reads everything we already sent and then a clean close,
+         * while we can still read what it sends. used to retire the old
+         * connection after a chat moves without losing records in flight.
          *
          * @return 0 on success, -1 on failure (errno holds the reason)
          */
-        int set_recv_timeout(int seconds);
+        int shutdown_write();
+
+        /**
+         * @brief makes recv_all() give up after @p ms milliseconds
+         *
+         * a timed-out read returns -1 with errno EAGAIN. 0 turns the limit
+         * back off (block forever, the default).
+         *
+         * @return 0 on success, -1 on failure (errno holds the reason)
+         */
+        int set_recv_timeout(int ms);
 
     private:
         int sock_desc_;         // socket descriptor (-1 if moved-from/unowned)
@@ -212,6 +222,16 @@ class TcpAccepter {
          * @return 0 on success, -1 on failure (errno holds the reason)
          */
         int stop();
+
+        /**
+         * @brief makes accept() give up after @p ms milliseconds
+         *
+         * call after start(). a timed-out accept() throws std::system_error
+         * with EAGAIN; 0 turns the limit back off.
+         *
+         * @return 0 on success, -1 on failure (errno holds the reason)
+         */
+        int set_timeout(int ms);
 
         /// @brief move constructor: transfers ownership of the listening
         /// socket, same reasoning as TcpStream's move constructor.

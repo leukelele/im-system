@@ -3,8 +3,10 @@
 #include "net/message.hpp"
 #include "net/socket_util.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -137,9 +139,17 @@ int open_record(const SessionKeys& keys, Role dir, MsgType type,
  * direction: send_seq_ for records this side sends, recv_seq_ for the next
  * record it will accept. both start at 0 and go up by one per record.
  *
+ * a chat can move to a new connection (step 7, see net/mover.hpp) without
+ * starting over: switch_stream() swaps in the new socket while keys and seqs
+ * carry on. for a short while after a move the channel holds two sockets:
+ * sends go out on the new one, while recv() finishes reading the old one
+ * (until the peer half-closes it) before moving over, so records in flight
+ * during the move are neither lost nor reordered.
+ *
  * thread safety: send() may be called from any thread (it holds
  * send_mutex_, since e.g. the server sends INVITE from another user's
  * thread). recv() must only be called from one reader thread.
+ * switch_stream() and shutdown() are safe alongside both.
  */
 class Channel {
     public:
@@ -165,12 +175,56 @@ class Channel {
          * @brief reads one record, checks it, and decrypts it into @p out
          *
          * a rejected record (EBADMSG or EPROTO) does not move recv_seq_, so
-         * the caller can log it, drop it, and keep reading.
+         * the caller can log it, drop it, and keep reading. after a move,
+         * the end of the old connection is not reported: recv() just goes
+         * on with the new one.
          *
          * @return 1 for an accepted record, 0 if the peer closed cleanly,
          *         -1 on failure (errno from recv_msg() or open_record())
          */
         int recv(Message& out);
+
+        /**
+         * @brief moves the channel onto @p fresh once a move has succeeded
+         *
+         * under the send lock: sends @p hello (if given) unprotected on
+         * @p fresh, makes @p fresh the stream for all later records, and
+         * half-closes the old one. the hello goes first so no record can
+         * get ahead of it (the mover's RESUME2). bumps move_count().
+         *
+         * @return 0 on success, -1 on failure (errno from send_msg(); the
+         *         channel then stays on the old stream)
+         */
+        int switch_stream(TcpStream fresh, const Message* hello = nullptr);
+
+        /**
+         * @brief claims the channel for one move
+         *
+         * fails if a move is already running here, or if the last move's
+         * old connection is still being drained (moving again then would
+         * strand records sent on the in-between connection).
+         *
+         * @return true if claimed; end_move() must follow
+         */
+        bool begin_move();
+
+        /// @brief releases the claim from begin_move()
+        void end_move() { moving_ = false; }
+
+        /// @brief successful moves so far. both ends count in step, so it
+        ///        serves as the per-move input to the moving-key hmacs
+        uint64_t move_count() const;
+
+        /// @brief the peer's IPv4 address (network order) on the current
+        ///        connection
+        in_addr_t peer_ip() const;
+
+        /**
+         * @brief shuts down every socket the channel holds, waking a reader
+         *        blocked in recv(); for ending the chat
+         * @return 0 on success, -1 if any shutdown failed (errno set)
+         */
+        int shutdown();
 
         /// @brief seq of the last record recv() read, accepted or not; for
         ///        log lines like "[freshness] rejected seq=3, expected 5"
@@ -182,8 +236,9 @@ class Channel {
         /// @brief key for choosing move ports and tagging RESUME1/2
         const std::vector<uint8_t>& moving_key() const { return keys_.moving; }
 
-        /// @brief the underlying connection, e.g. for the peer's address
-        TcpStream& stream() { return stream_; }
+        /// @brief the current connection (the one sends go out on). after a
+        ///        move this is a different object, so don't hold on to it
+        TcpStream& stream() { return *send_stream_; }
 
         /**
          * @brief wipes the keys; later send()/recv() fail with ENOTCONN
@@ -195,10 +250,18 @@ class Channel {
         void wipe_keys();
 
     private:
-        TcpStream   stream_;
         SessionKeys keys_;
         Role        role_;                  // our direction byte
         Role        peer_role_;             // the peer's direction byte
+
+        // shared_ptr so recv() can keep reading the old stream while
+        // switch_stream() replaces it
+        mutable std::mutex streams_mutex_;  // guards the two below + count
+        std::shared_ptr<TcpStream> send_stream_;    // where records go out
+        std::shared_ptr<TcpStream> recv_stream_;    // being read; the old
+                                                    // one until drained
+        uint64_t    move_count_    = 0;
+        std::atomic<bool> moving_{false};
 
         std::mutex  send_mutex_;            // guards send_seq_ and writes
         uint64_t    send_seq_      = 0;     // seq for our next record

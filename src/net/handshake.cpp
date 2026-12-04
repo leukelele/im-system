@@ -14,7 +14,7 @@ namespace {
 class TimeoutGuard {
     public:
         explicit TimeoutGuard(TcpStream& stream) : stream_(stream) {
-            stream_.set_recv_timeout(HANDSHAKE_TIMEOUT_SEC);
+            stream_.set_recv_timeout(HANDSHAKE_TIMEOUT_SEC * 1000);
         }
         ~TimeoutGuard() {
             int saved = errno;      // keep the caller's failure reason

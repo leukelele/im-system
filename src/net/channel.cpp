@@ -206,10 +206,11 @@ int open_record(const SessionKeys& keys, Role dir, MsgType type,
  ****************************************************************************/
 
 Channel::Channel(TcpStream stream, SessionKeys keys, Role role)
-    : stream_(std::move(stream)),
-      keys_(std::move(keys)),
+    : keys_(std::move(keys)),
       role_(role),
-      peer_role_(other_role(role)) {}
+      peer_role_(other_role(role)),
+      send_stream_(std::make_shared<TcpStream>(std::move(stream))),
+      recv_stream_(send_stream_) {}
 
 int Channel::send(MsgType type, const std::vector<uint8_t>& plaintext) {
     std::lock_guard<std::mutex> lock(send_mutex_);
@@ -229,7 +230,9 @@ int Channel::send(MsgType type, const std::vector<uint8_t>& plaintext) {
     std::vector<uint8_t> body;
     if (seal_record(keys_, role_, type, send_seq_, plaintext, body) != 0)
         return -1;
-    if (send_msg(stream_, type, body) != 0) return -1;
+
+    // send_stream_ only changes under send_mutex_, which we hold
+    if (send_msg(*send_stream_, type, body) != 0) return -1;
 
     // only count the seq once the record is really out, so a failed send
     // doesn't leave a gap the peer would reject as out of order
@@ -244,8 +247,21 @@ int Channel::recv(Message& out) {
     }
 
     Message frame;
-    int rc = recv_msg(stream_, frame);
-    if (rc != 1) return rc;   // 0 = clean close, -1 = errno from recv_msg()
+    while (true) {
+        std::shared_ptr<TcpStream> stream;
+        {
+            std::lock_guard<std::mutex> lock(streams_mutex_);
+            stream = recv_stream_;
+        }
+        int rc = recv_msg(*stream, frame);
+        if (rc == 1) break;
+
+        // the old connection after a move: once the peer has half-closed
+        // it, everything sent on it has been read, so go on with the new one
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        if (recv_stream_ == send_stream_) return rc;   // 0 = clean close
+        recv_stream_ = send_stream_;
+    }
 
     std::vector<uint8_t> plaintext;
     if (open_record(keys_, peer_role_, frame.type, recv_seq_, frame.body,
@@ -258,6 +274,61 @@ int Channel::recv(Message& out) {
     out.body = std::move(plaintext);
     return 1;
 }   // recv
+
+int Channel::switch_stream(TcpStream fresh, const Message* hello) {
+    std::lock_guard<std::mutex> send_lock(send_mutex_);
+
+    // swap before the hello goes out: once the peer has the hello it may
+    // half-close the old connection at once, and our reader must by then
+    // see that a newer stream exists, or it takes that close as the end
+    std::shared_ptr<TcpStream> old;
+    {
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        old = send_stream_;
+        send_stream_ = std::make_shared<TcpStream>(std::move(fresh));
+        ++move_count_;
+    }
+
+    // send_mutex_ is still held, so no record can get ahead of the hello
+    if (hello && send_msg(*send_stream_, hello->type, hello->body) != 0) {
+        int saved = errno;
+        std::lock_guard<std::mutex> lock(streams_mutex_);
+        send_stream_ = old;
+        --move_count_;
+        errno = saved;
+        return -1;
+    }
+
+    // half-close: the peer still reads what we sent on the old connection,
+    // then a clean close, which tells its recv() to move over. a failure
+    // here means the old connection is already gone, which is fine
+    old->shutdown_write();
+    return 0;
+}   // switch_stream
+
+bool Channel::begin_move() {
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    if (recv_stream_ != send_stream_) return false;
+    bool expected = false;
+    return moving_.compare_exchange_strong(expected, true);
+}   // begin_move
+
+uint64_t Channel::move_count() const {
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    return move_count_;
+}   // move_count
+
+in_addr_t Channel::peer_ip() const {
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    return send_stream_->get_peer_ip();
+}   // peer_ip
+
+int Channel::shutdown() {
+    std::lock_guard<std::mutex> lock(streams_mutex_);
+    int rc = send_stream_->shutdown();
+    if (recv_stream_ != send_stream_ && recv_stream_->shutdown() != 0) rc = -1;
+    return rc;
+}   // shutdown
 
 void Channel::wipe_keys() {
     // send_mutex_ keeps a send() on another thread from using the keys

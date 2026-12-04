@@ -23,6 +23,19 @@ void close_preserving_errno(int& fd) {
     errno = saved_errno;
 }   // close_preserving_errno
 
+// SO_RCVTIMEO of `ms` milliseconds on `fd` (0 = none). on linux it bounds
+// both recv() and accept(), which then fail with EAGAIN
+int set_rcvtimeo(int fd, int ms) {
+    if (fd == -1 || ms < 0) {
+        errno = (fd == -1) ? EBADF : EINVAL;
+        return -1;
+    }
+    struct timeval tv{};
+    tv.tv_sec  = ms / 1000;
+    tv.tv_usec = (ms % 1000) * 1000;
+    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}   // set_rcvtimeo
+
 } // namespace
 
 
@@ -141,13 +154,16 @@ int TcpStream::shutdown() {
     return ::shutdown(sock_desc_, SHUT_RDWR);
 }   // TcpStream::shutdown
 
-int TcpStream::set_recv_timeout(int seconds) {
+int TcpStream::shutdown_write() {
+    if (sock_desc_ == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    return ::shutdown(sock_desc_, SHUT_WR);
+}   // TcpStream::shutdown_write
 
-    // SO_RCVTIMEO bounds each recv() call; recv_all() turns the resulting
-    // EAGAIN into -1, which is what callers already treat as "give up"
-    struct timeval tv{};
-    tv.tv_sec = seconds;
-    return setsockopt(sock_desc_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+int TcpStream::set_recv_timeout(int ms) {
+    return set_rcvtimeo(sock_desc_, ms);
 }   // TcpStream::set_recv_timeout
 
 
@@ -275,6 +291,10 @@ int TcpAccepter::stop() {
     is_listening_ = false;
     return ::shutdown(listen_sock_desc_, SHUT_RDWR);
 }   // TcpAccepter::stop
+
+int TcpAccepter::set_timeout(int ms) {
+    return set_rcvtimeo(listen_sock_desc_, ms);
+}   // TcpAccepter::set_timeout
 
 
 /****************************************************************************

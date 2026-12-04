@@ -3,6 +3,7 @@
 #include "net/codec.hpp"
 #include "net/handshake.hpp"
 #include "net/message.hpp"
+#include "net/mover.hpp"
 #include "net/socket_util.hpp"
 
 #include <arpa/inet.h>   // htonl, inet_ntop
@@ -35,6 +36,7 @@
  *   - listener:      accepts connections from a partner on our port
  *   - handshake:     one per partner connection; becomes its chat reader
  *   - invite timer:  B only; cancels the chat if A never shows up
+ *   - mover:         one per `move` command; moves the chat to a new port
  *
  * usage: im_client <name> <server ip> <server port> <key file> <ports>
  *        where <key file> is our <name>.pem, and the partners' public keys
@@ -53,6 +55,11 @@ enum class ChatState {
     ACTIVE,       // handshake done, chatting over a protected channel
     MIGRATING,    // moving the chat to a new port (step 7)
 };
+
+// chatting goes on while a move runs; Channel keeps records in order
+bool chatting(ChatState state) {
+    return state == ChatState::ACTIVE || state == ChatState::MIGRATING;
+}   // chatting
 
 // B gives A this long after ACCEPT to connect and finish the handshake:
 // A's own handshake timeout, plus slack for READY to reach A
@@ -146,6 +153,7 @@ class Client {
         bool go_active(const std::vector<uint8_t>& sid,
                        const std::shared_ptr<Channel>& conn);
         void read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid);
+        void move_worker(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid);
         void finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
                          bool tell_server, const std::string& reason);
 
@@ -284,7 +292,7 @@ void Client::command_loop() {
                 log_line("[setup] declined " + peer_name_);
             }
         } else if (cmd == "end") {
-            if (state_ != ChatState::ACTIVE) {
+            if (!chatting(state_)) {
                 log_line("not in a chat");
                 continue;
             }
@@ -292,8 +300,17 @@ void Client::command_loop() {
             lock.unlock();
             finish_chat(sid, true, true, "[end] you ended the chat");
         } else if (cmd == "move") {
-            log_line("move is not implemented yet (step 7)");
-        } else if (state_ == ChatState::ACTIVE) {
+            if (state_ != ChatState::ACTIVE) {
+                log_line(state_ == ChatState::MIGRATING ? "already moving"
+                                                        : "not in a chat");
+                continue;
+            }
+            // move_chat() can wait a few seconds per port, so it runs on a
+            // worker and the prompt stays usable (chat keeps flowing)
+            state_ = ChatState::MIGRATING;
+            start_worker(std::thread(&Client::move_worker, this, chat_,
+                                     session_id_));
+        } else if (chatting(state_)) {
             // not a command: the whole line is a chat message
             std::vector<uint8_t> body(line.begin(), line.end());
             if (chat_->send(MsgType::CHAT, body) == -1)
@@ -305,7 +322,7 @@ void Client::command_loop() {
 
     // leave any chat cleanly so the partner and server aren't left waiting
     std::unique_lock<std::mutex> lock(state_mutex_);
-    if (state_ == ChatState::ACTIVE) {
+    if (chatting(state_)) {
         std::vector<uint8_t> sid = session_id_;
         lock.unlock();
         finish_chat(sid, true, true, "[end] you ended the chat");
@@ -325,7 +342,7 @@ void Client::shut_down() {
         for (auto& weak : peer_streams_)
             if (auto raw = weak.lock()) raw->shutdown();
         for (auto& weak : peer_chans_)
-            if (auto conn = weak.lock()) conn->stream().shutdown();
+            if (auto conn = weak.lock()) conn->shutdown();
     }
 
     // workers can add more workers (the listener does), so take the list
@@ -591,7 +608,7 @@ bool Client::go_active(const std::vector<uint8_t>& sid,
     // the chat may have been ended or timed out while the handshake ran
     if (state_ != ChatState::HANDSHAKING || sid != session_id_) {
         log_line("[state] handshake finished too late; dropped");
-        conn->stream().shutdown();
+        conn->shutdown();
         return false;
     }
     state_ = ChatState::ACTIVE;
@@ -613,6 +630,12 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
         if (msg.type == MsgType::CHAT) {
             log_line(peer + ": " + std::string(msg.body.begin(),
                                                msg.body.end()));
+        } else if (msg.type == MsgType::MOVE) {
+            // the partner is moving; follow it here on the reader thread, so
+            // the next recv() drains the old connection and moves over. on
+            // failure the chat just stays where it was
+            int port;
+            accept_move(*conn, msg.body, port, log_line);
         } else if (msg.type == MsgType::END && msg.body == sid) {
             finish_chat(sid, false, true, "[end] " + peer +
                         " ended the chat");
@@ -633,6 +656,27 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
     conn->wipe_keys();
     log_line("[session] chat keys with " + peer + " deleted");
 }   // Client::read_chat
+
+void Client::move_worker(std::shared_ptr<Channel> conn,
+                         std::vector<uint8_t> sid) {
+
+    // the main listener's port is never free, so leave it out of the list
+    std::vector<int> ports;
+    for (int port : ports_)
+        if (port != listen_port_) ports.push_back(port);
+
+    int port;
+    if (ports.empty()) {
+        log_line("[mtd] no spare port in the list to move to");
+    } else if (move_chat(*conn, ports, port, log_line) == -1 && errno == EBUSY) {
+        log_line("[mtd] a move is already running; try again shortly");
+    }
+
+    // back to ACTIVE either way, unless the chat ended meanwhile
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (state_ == ChatState::MIGRATING && sid == session_id_)
+        state_ = ChatState::ACTIVE;
+}   // Client::move_worker
 
 void Client::finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
                          bool tell_server, const std::string& reason) {
@@ -658,7 +702,7 @@ void Client::finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
 
     if (conn) {
         if (tell_peer) conn->send(MsgType::END, body);
-        conn->stream().shutdown();  // wakes our chat reader if it's blocked
+        conn->shutdown();   // wakes our chat reader, even mid-move
     }
     if (tell_server) server_->send(MsgType::END, body);
 
