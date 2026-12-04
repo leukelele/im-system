@@ -299,3 +299,15 @@ TEST(Channel, CleanCloseReturnsZero) {
     Message m;
     EXPECT_EQ(server.recv(m), 0);
 }
+
+TEST(Channel, WipedKeysStopTraffic) {
+    auto [s, c] = connect_pair(50704);
+    Channel client(std::move(c), test_keys(), Role::INITIATOR);
+    client.wipe_keys();
+
+    errno = 0;
+    EXPECT_EQ(client.send(MsgType::CHAT, bytes_of("x")), -1);
+    EXPECT_EQ(errno, ENOTCONN);
+    Message m;
+    EXPECT_EQ(client.recv(m), -1);
+}

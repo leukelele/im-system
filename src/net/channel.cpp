@@ -214,6 +214,11 @@ Channel::Channel(TcpStream stream, SessionKeys keys, Role role)
 int Channel::send(MsgType type, const std::vector<uint8_t>& plaintext) {
     std::lock_guard<std::mutex> lock(send_mutex_);
 
+    if (keys_.enc.empty()) {
+        errno = ENOTCONN;
+        return -1;
+    }
+
     // reusing a seq would reuse a keystream block; 2^64 records won't
     // happen in practice, but refuse rather than wrap if it ever did
     if (send_seq_ == std::numeric_limits<uint64_t>::max()) {
@@ -233,6 +238,11 @@ int Channel::send(MsgType type, const std::vector<uint8_t>& plaintext) {
 }   // send
 
 int Channel::recv(Message& out) {
+    if (keys_.enc.empty()) {
+        errno = ENOTCONN;
+        return -1;
+    }
+
     Message frame;
     int rc = recv_msg(stream_, frame);
     if (rc != 1) return rc;   // 0 = clean close, -1 = errno from recv_msg()
@@ -248,3 +258,10 @@ int Channel::recv(Message& out) {
     out.body = std::move(plaintext);
     return 1;
 }   // recv
+
+void Channel::wipe_keys() {
+    // send_mutex_ keeps a send() on another thread from using the keys
+    // mid-wipe; recv() runs on the caller's own thread, so it can't race
+    std::lock_guard<std::mutex> lock(send_mutex_);
+    keys_.clear();
+}   // wipe_keys

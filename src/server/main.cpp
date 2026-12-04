@@ -1,9 +1,11 @@
+#include "crypto/crypto.hpp"
+#include "net/channel.hpp"
 #include "net/codec.hpp"
+#include "net/handshake.hpp"
 #include "net/message.hpp"
 #include "net/socket_util.hpp"
 
 #include <arpa/inet.h>   // ntohl, inet_ntop
-#include <unistd.h>      // getpid
 
 #include <chrono>
 #include <cstdio>
@@ -12,7 +14,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -22,11 +23,13 @@
 /**
  * @brief im_server: login, user list, and chat setup
  *
- * one thread is allocated per connected client. the server only
- * introduces two users to each other; it never sees or relays their chat,
- * which runs directly between the two clients.
+ * one thread is allocated per connected client. each client first logs in
+ * with a signed dh handshake (report Fig. 1); everything after that goes
+ * over a protected Channel. the server only introduces two users to each
+ * other; it never sees or relays their chat, and never learns its key.
  *
- * usage: im_server <port>
+ * usage: im_server <port> [key dir]
+ *        key dir holds every user's <name>.pub.pem (default: keys)
  */
 
 namespace {
@@ -41,41 +44,25 @@ enum class UserState {
     IN_CHAT,    // READY sent, chatting directly with partner
 };
 
-/**
- * @brief one client connection plus a lock for sending on it
- *
- * a message to a user can come from another user's thread (INVITE, READY,
- * CHAT_FAILED), so two threads may send on the same stream at once; the
- * lock keeps their frames from interleaving. only the owning thread reads.
- */
-struct Conn {
-    TcpStream stream;
-    std::mutex send_mutex;
-
-    explicit Conn(TcpStream&& s) : stream(std::move(s)) {}
-};
-
 /// @brief a message waiting to be sent once the user table is unlocked
+//
+// a message to a user can come from another user's thread (INVITE, READY,
+// CHAT_FAILED); Channel::send() holds its own lock, so that's safe
 struct Outgoing {
-    std::shared_ptr<Conn> conn;
+    std::shared_ptr<Channel> conn;
     MsgType type;
     std::vector<uint8_t> body;
 };
 
 /// @brief what the server knows about one logged-in user
 struct User {
-    std::shared_ptr<Conn> conn;
+    std::shared_ptr<Channel> conn;
     UserState state = UserState::CONNECTED;
     std::string partner;                    // set while PENDING or IN_CHAT
     std::vector<uint8_t> session_id;        // set while PENDING or IN_CHAT
     bool is_requester = false;              // true for A while PENDING
     std::chrono::steady_clock::time_point invite_deadline;
 };
-
-int send_locked(Conn& conn, MsgType type, const std::vector<uint8_t>& body) {
-    std::lock_guard<std::mutex> lock(conn.send_mutex);
-    return send_msg(conn.stream, type, body);
-}   // send_locked
 
 // short hex prefix of a session ID; enough to tell sessions apart in logs
 std::string short_hex(const std::vector<uint8_t>& bytes) {
@@ -106,8 +93,9 @@ void log_line(const std::string& line) {
 
 class Server {
     public:
-        /// @brief records the port; nothing is opened until run()
-        explicit Server(int port);
+        /// @brief records the port and key folder; nothing is opened until
+        ///        run()
+        Server(int port, std::string key_dir);
 
         /**
          * @brief listens on the port and serves clients until killed
@@ -119,13 +107,14 @@ class Server {
     private:
         TcpAccepter accepter_;
         int port_;
+        std::string key_dir_;                   // users' public keys
 
-        std::mutex users_mutex_;                // guards users_ and rng_
+        std::mutex users_mutex_;                // guards users_
         std::map<std::string, User> users_;     // by name
-        std::mt19937_64 rng_;                   // session IDs
 
-        void handle_client(std::shared_ptr<Conn> conn);
-        int  login(const std::shared_ptr<Conn>& conn, std::string& name);
+        void handle_client(TcpStream stream);
+        int  login(TcpStream stream, std::string& name,
+                   std::shared_ptr<Channel>& conn);
 
         void on_list(const std::string& name, std::vector<Outgoing>& out);
         void on_request(const std::string& name, const std::vector<uint8_t>& body,
@@ -142,14 +131,10 @@ class Server {
         void flush(std::vector<Outgoing>& out);
 };
 
-Server::Server(int port)
+Server::Server(int port, std::string key_dir)
     : accepter_(port),
       port_(port),
-      // the spec forbids a CSPRNG, so a standard PRNG is used. time and pid
-      // keep two runs (or two servers) from making the same IDs
-      rng_(static_cast<uint64_t>(
-               std::chrono::steady_clock::now().time_since_epoch().count()) ^
-           (static_cast<uint64_t>(getpid()) << 32))
+      key_dir_(std::move(key_dir))
 {}  // Server::Server
 
 int Server::run() {
@@ -163,8 +148,8 @@ int Server::run() {
 
     while (true) {
         try {
-            auto conn = std::make_shared<Conn>(accepter_.accept());
-            std::thread(&Server::handle_client, this, conn).detach();
+            std::thread(&Server::handle_client, this,
+                        accepter_.accept()).detach();
         } catch (const std::system_error& e) {
             // e.g. out of descriptors; one failed accept shouldn't stop
             // the server for everyone else
@@ -173,18 +158,21 @@ int Server::run() {
     }
 }   // Server::run
 
-void Server::handle_client(std::shared_ptr<Conn> conn) {
+void Server::handle_client(TcpStream stream) {
 
-    std::string who = endpoint_str(conn->stream);
+    std::string who = endpoint_str(stream);
     std::string name;
-    if (login(conn, name) == -1) {
+    std::shared_ptr<Channel> conn;
+    if (login(std::move(stream), name, conn) == -1) {
         log_line("[login] rejected connection from " + who);
-        return;     // conn is closed when the last shared_ptr goes away
+        return;     // the stream is closed when it goes out of scope
     }
     log_line("[login] " + name + " logged in from " + who);
 
+    // every message from here on is sealed; recv_checked() logs each tag
+    // and seq check, and drops (without disconnecting) any that fail
     Message msg;
-    while (recv_msg(conn->stream, msg) == 1) {
+    while (recv_checked(*conn, msg, name, log_line) == 1) {
         std::vector<Outgoing> out;
 
         switch (msg.type) {
@@ -210,41 +198,34 @@ void Server::handle_client(std::shared_ptr<Conn> conn) {
     flush(out);
 }   // Server::handle_client
 
-int Server::login(const std::shared_ptr<Conn>& conn, std::string& name) {
+int Server::login(TcpStream stream, std::string& name,
+                  std::shared_ptr<Channel>& conn) {
 
-    Message msg;
-    if (recv_msg(conn->stream, msg) != 1) return -1;
-    if (msg.type != MsgType::LOGIN1) return -1;
+    // cheap early check so a taken name is refused before any crypto work;
+    // it is checked again below, since another login may finish meanwhile
+    auto name_free = [this](const std::string& n) {
+        std::lock_guard<std::mutex> lock(users_mutex_);
+        return users_.count(n) == 0;
+    };
 
-    // step 3: LOGIN1 is just the name; the DH value, nonce, and signed
-    // LOGIN3 come in step 6
-    size_t pos = 0;
-    if (get_str(msg.body, pos, name) == -1 || !at_end(msg.body, pos))
+    SessionKeys keys;
+    if (login_server(stream, key_dir_, name_free, name, keys, log_line) == -1)
         return -1;
 
-    {
-        std::lock_guard<std::mutex> lock(users_mutex_);
-
-        // one session per name; a second login would hijack the first
-        if (users_.count(name)) {
-            log_line("[login] " + name + " is already logged in");
-            return -1;
-        }
-        User user;
-        user.conn = conn;
-        user.state = UserState::CONNECTED;
-        users_[name] = user;
-    }
-
-    // LOGIN2 is empty for now; it tells the client the login went through
-    if (send_locked(*conn, MsgType::LOGIN2, {}) == -1) {
-        std::lock_guard<std::mutex> lock(users_mutex_);
-        users_.erase(name);
-        return -1;
-    }
+    conn = std::make_shared<Channel>(std::move(stream), std::move(keys),
+                                     Role::RESPONDER);
 
     std::lock_guard<std::mutex> lock(users_mutex_);
-    users_[name].state = UserState::AVAILABLE;
+
+    // one session per name; a second login would hijack the first
+    if (users_.count(name)) {
+        log_line("[login] " + name + " is already logged in");
+        return -1;
+    }
+    User user;
+    user.conn = conn;
+    user.state = UserState::AVAILABLE;
+    users_[name] = user;
     return 0;
 }   // Server::login
 
@@ -355,7 +336,7 @@ void Server::on_accept(const std::string& name,
     std::vector<uint8_t> to_a;
     put_bytes(to_a, session_id);
     put_str(to_a, name);
-    put_u32(to_a, ntohl(me.conn->stream.get_peer_ip()));
+    put_u32(to_a, ntohl(me.conn->stream().get_peer_ip()));
     put_u16(to_a, port);
     out.push_back({requester.conn, MsgType::READY, to_a});
 
@@ -502,14 +483,8 @@ void Server::sweep_invites() {
 
 std::vector<uint8_t> Server::new_session_id() {
 
-    // caller holds users_mutex_, which also guards rng_
-    std::vector<uint8_t> id(SESSION_ID_LEN);
-    for (size_t i = 0; i < SESSION_ID_LEN; i += 8) {
-        uint64_t word = rng_();
-        for (size_t j = 0; j < 8 && i + j < SESSION_ID_LEN; ++j)
-            id[i + j] = static_cast<uint8_t>(word >> (8 * j));
-    }
-    return id;
+    // the shared mt19937_64 (see crypto.hpp); the spec forbids a csprng
+    return random_bytes(SESSION_ID_LEN);
 }   // Server::new_session_id
 
 void Server::flush(std::vector<Outgoing>& out) {
@@ -517,7 +492,7 @@ void Server::flush(std::vector<Outgoing>& out) {
     // a failed send means that client is gone; its own thread notices on
     // its next recv and cleans up, so nothing more to do here
     for (auto& msg : out)
-        send_locked(*msg.conn, msg.type, msg.body);
+        msg.conn->send(msg.type, msg.body);
     out.clear();
 }   // Server::flush
 
@@ -525,12 +500,12 @@ void Server::flush(std::vector<Outgoing>& out) {
 
 int main(int argc, char* argv[]) {
 
-    if (argc != 2) {
-        std::cerr << "usage: " << argv[0] << " <port>\n";
+    if (argc != 2 && argc != 3) {
+        std::cerr << "usage: " << argv[0] << " <port> [key dir]\n";
         return 1;
     }
 
-    Server server(std::atoi(argv[1]));
+    Server server(std::atoi(argv[1]), argc == 3 ? argv[2] : "keys");
     server.run();
 
     // run() only returns if the port couldn't be opened

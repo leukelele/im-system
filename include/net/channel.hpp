@@ -33,6 +33,7 @@
  *               reorder, or drop)
  *   - EOVERFLOW send seq would wrap around
  *   - EINVAL    bad key or nonce input
+ *   - ENOTCONN  the channel's keys were already wiped
  */
 
 constexpr size_t SEQ_LEN = 8;           // u64 sequence number
@@ -183,6 +184,15 @@ class Channel {
 
         /// @brief the underlying connection, e.g. for the peer's address
         TcpStream& stream() { return stream_; }
+
+        /**
+         * @brief wipes the keys; later send()/recv() fail with ENOTCONN
+         *
+         * called by the reader thread once a chat is over, so the keys are
+         * gone at a known point rather than whenever the last shared_ptr to
+         * the channel happens to be dropped.
+         */
+        void wipe_keys();
 
     private:
         TcpStream   stream_;

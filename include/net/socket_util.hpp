@@ -98,6 +98,17 @@ class TcpStream {
          */
         int shutdown();
 
+        /**
+         * @brief makes recv_all() give up after @p seconds of silence
+         *
+         * used while a handshake is in progress, so a peer that connects
+         * and then says nothing can't hold a thread forever. on timeout,
+         * recv_all() returns -1 with errno EAGAIN. 0 turns the limit off.
+         *
+         * @return 0 on success, -1 on failure (errno holds the reason)
+         */
+        int set_recv_timeout(int seconds);
+
     private:
         int sock_desc_;         // socket descriptor (-1 if moved-from/unowned)
         in_addr_t peer_ip_;     // peer's IPv4 address in byte order

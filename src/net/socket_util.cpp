@@ -6,6 +6,7 @@
 #include <netinet/in.h>
 #include <system_error>
 #include <sys/socket.h>
+#include <sys/time.h>     // timeval for SO_RCVTIMEO
 #include <unistd.h>
 
 namespace {
@@ -139,6 +140,15 @@ int TcpStream::shutdown() {
     }
     return ::shutdown(sock_desc_, SHUT_RDWR);
 }   // TcpStream::shutdown
+
+int TcpStream::set_recv_timeout(int seconds) {
+
+    // SO_RCVTIMEO bounds each recv() call; recv_all() turns the resulting
+    // EAGAIN into -1, which is what callers already treat as "give up"
+    struct timeval tv{};
+    tv.tv_sec = seconds;
+    return setsockopt(sock_desc_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}   // TcpStream::set_recv_timeout
 
 
 /****************************************************************************
