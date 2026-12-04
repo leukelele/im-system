@@ -29,6 +29,9 @@ void put_u16(std::vector<uint8_t>& out, uint16_t value);
 /// @brief appends @p value as 4 bytes, network byte order
 void put_u32(std::vector<uint8_t>& out, uint32_t value);
 
+/// @brief appends @p value as 8 bytes, network byte order (record seq)
+void put_u64(std::vector<uint8_t>& out, uint64_t value);
+
 /// @brief appends @p data as-is; for fixed-size fields (IDs, nonces)
 void put_bytes(std::vector<uint8_t>& out, const std::vector<uint8_t>& data);
 
@@ -49,6 +52,12 @@ int get_u16(const std::vector<uint8_t>& in, size_t& pos, uint16_t& value);
  * @return 0 on success, -1 if fewer than 4 bytes remain
  */
 int get_u32(const std::vector<uint8_t>& in, size_t& pos, uint32_t& value);
+
+/**
+ * @brief reads an 8-byte network-order number at @p pos
+ * @return 0 on success, -1 if fewer than 8 bytes remain
+ */
+int get_u64(const std::vector<uint8_t>& in, size_t& pos, uint64_t& value);
 
 /**
  * @brief reads exactly @p len raw bytes at @p pos

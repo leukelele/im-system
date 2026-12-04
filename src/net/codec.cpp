@@ -36,6 +36,15 @@ void put_u32(std::vector<uint8_t>& out, uint32_t value) {
     out.insert(out.end(), bytes, bytes + sizeof(net_value));
 }   // put_u32
 
+void put_u64(std::vector<uint8_t>& out, uint64_t value) {
+
+    // there's no portable htonll(), so write the bytes most-significant
+    // first by hand; the result is the same big-endian layout as put_u32()
+    for (int shift = 56; shift >= 0; shift -= 8) {
+        out.push_back(static_cast<uint8_t>(value >> shift));
+    }
+}   // put_u64
+
 void put_bytes(std::vector<uint8_t>& out, const std::vector<uint8_t>& data) {
 
     // fixed-size fields carry no length on the wire; both sides already know
@@ -82,6 +91,19 @@ int get_u32(const std::vector<uint8_t>& in, size_t& pos, uint32_t& value) {
     pos += sizeof(net_value);
     return 0;
 }   // get_u32
+
+int get_u64(const std::vector<uint8_t>& in, size_t& pos, uint64_t& value) {
+
+    if (!has_room(in, pos, 8)) return -1;
+
+    uint64_t result = 0;
+    for (size_t i = 0; i < 8; ++i) {
+        result = (result << 8) | in[pos + i];
+    }
+    value = result;
+    pos += 8;
+    return 0;
+}   // get_u64
 
 int get_bytes(const std::vector<uint8_t>& in, size_t& pos, size_t len,
               std::vector<uint8_t>& data) {

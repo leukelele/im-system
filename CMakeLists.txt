@@ -24,6 +24,7 @@ add_library(im_common STATIC
     src/net/socket_util.cpp
     src/net/message.cpp
     src/net/codec.cpp
+    src/net/channel.cpp
     src/crypto/crypto.cpp
 )
 target_include_directories(im_common PUBLIC include)
@@ -68,6 +69,7 @@ if(IM_BUILD_TESTS)
         tests/test_message.cpp
         tests/test_codec.cpp
         tests/test_crypto.cpp
+        tests/test_channel.cpp
     )
     target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
 

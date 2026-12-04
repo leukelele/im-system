@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -136,4 +137,28 @@ TEST(Codec, AtEndDetectsTrailingBytes) {
     uint16_t value;
     ASSERT_EQ(get_u16(out, pos, value), 0);
     EXPECT_FALSE(at_end(out, pos));
+}
+
+// the record seq is 64-bit; check byte order and the full range
+TEST(Codec, U64RoundTripsBigEndian) {
+    std::vector<uint8_t> out;
+    put_u64(out, 0x0102030405060708ULL);
+    put_u64(out, std::numeric_limits<uint64_t>::max());
+
+    const std::vector<uint8_t> first = {1, 2, 3, 4, 5, 6, 7, 8};
+    EXPECT_TRUE(std::equal(first.begin(), first.end(), out.begin()));
+
+    size_t pos = 0;
+    uint64_t a, b;
+    ASSERT_EQ(get_u64(out, pos, a), 0);
+    ASSERT_EQ(get_u64(out, pos, b), 0);
+    EXPECT_EQ(a, 0x0102030405060708ULL);
+    EXPECT_EQ(b, std::numeric_limits<uint64_t>::max());
+    EXPECT_TRUE(at_end(out, pos));
+
+    // 7 bytes is one short; pos must not move
+    const std::vector<uint8_t> short_buf(7, 0);
+    pos = 0;
+    EXPECT_EQ(get_u64(short_buf, pos, a), -1);
+    EXPECT_EQ(pos, 0u);
 }
