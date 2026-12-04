@@ -44,16 +44,33 @@ target_link_libraries(im_server PRIVATE im_common)
 add_executable(im_client src/client/main.cpp)
 target_link_libraries(im_client PRIVATE im_common)
 
-# ---------------------------------------------------------------------------
-# tests (GoogleTest, fetched at configure time so no system install is
-# required). Disable with -DIM_BUILD_TESTS=OFF if that's ever unwanted.
-# ---------------------------------------------------------------------------
-
-# tests link against pthread (std::thread) in addition to the library itself
+# every program uses std::thread, so pthread goes on the shared library
 find_package(Threads REQUIRED)
 target_link_libraries(im_common PUBLIC Threads::Threads)
 
-option(IM_BUILD_TESTS "Build unit tests" ON)
+# ---------------------------------------------------------------------------
+# demo tools: an on-path attacker (replay / modify / inject) and an endpoint
+# flooder for the moving-target demo. no extra dependencies, so they are on
+# by default; -DIM_BUILD_TOOLS=OFF skips them.
+# ---------------------------------------------------------------------------
+
+option(IM_BUILD_TOOLS "Build the demo attack tools" ON)
+
+if(IM_BUILD_TOOLS)
+    add_executable(im_mitm src/tools/mitm.cpp)
+    target_link_libraries(im_mitm PRIVATE im_common)
+
+    add_executable(im_flood src/tools/flood.cpp)
+    target_link_libraries(im_flood PRIVATE im_common)
+endif()
+
+# ---------------------------------------------------------------------------
+# tests (GoogleTest, fetched at configure time so no system install is
+# required). off by default so a fresh, offline build works; turn on with
+# -DIM_BUILD_TESTS=ON (needs network access the first time).
+# ---------------------------------------------------------------------------
+
+option(IM_BUILD_TESTS "Build unit tests" OFF)
 
 if(IM_BUILD_TESTS)
     include(FetchContent)

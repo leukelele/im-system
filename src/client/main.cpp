@@ -136,6 +136,7 @@ class Client {
         std::mutex accepter_mutex_;
         std::shared_ptr<TcpAccepter> accepter_;
         int listen_port_ = 0;                   // guarded by state_mutex_
+        int advertise_port_ = 0;                // IM_ADVERTISE_PORT, or 0
         std::shared_ptr<Channel> server_;
 
         std::mutex state_mutex_;                // guards everything below
@@ -246,6 +247,18 @@ int Client::open_listener() {
             listen_port_ = port;
             log_line("[direct] listening for partners on port " +
                      std::to_string(port));
+
+            // demo only: lets im_mitm sit between A and B by having A
+            // connect to the proxy's port instead of ours. dropped once the
+            // listener moves, since the proxy forwards to the old port
+            if (const char* env = std::getenv("IM_ADVERTISE_PORT")) {
+                int adv = std::atoi(env);
+                if (adv > 0 && adv <= 65535) {
+                    advertise_port_ = adv;
+                    log_line("[direct] IM_ADVERTISE_PORT set: telling the "
+                             "server port " + std::to_string(adv));
+                }
+            }
             return 0;
         }
         log_line("[direct] port " + std::to_string(port) + " unavailable");
@@ -319,7 +332,8 @@ void Client::command_loop() {
             if (cmd == "accept") {
                 // HANDSHAKING before sending, so a fast DIRECT1 from A
                 // can't arrive while we still look INVITED
-                put_u16(body, static_cast<uint16_t>(listen_port_));
+                int port = advertise_port_ ? advertise_port_ : listen_port_;
+                put_u16(body, static_cast<uint16_t>(port));
                 state_ = ChatState::HANDSHAKING;
                 server_->send(MsgType::ACCEPT, body);
                 log_line("[setup] accepted " + peer_name_);
@@ -866,6 +880,7 @@ void Client::relocate_listener() {
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             listen_port_ = port;
+            advertise_port_ = 0;
         }
         // wakes the listener thread, which picks up the new accepter; the
         // old socket closes once that thread lets go of it

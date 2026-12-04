@@ -1,3 +1,5 @@
 build/*
 # per-user rsa key pairs from scripts/gen_keys.sh; private keys never go in git
 keys/
+demo-logs/
+keys-attacker/
