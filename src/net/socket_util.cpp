@@ -142,6 +142,14 @@ in_port_t TcpStream::get_peer_port() const {
     return peer_port_;
 }   // get_peer_port
 
+int TcpStream::local_port() const {
+    struct sockaddr_in addr{};
+    socklen_t len = sizeof(addr);
+    if (getsockname(sock_desc_, (struct sockaddr*)&addr, &len) == -1)
+        return -1;
+    return ntohs(addr.sin_port);
+}   // local_port
+
 int TcpStream::shutdown() {
 
     // SHUT_RDWR rather than close(): closing a descriptor another thread is

@@ -88,6 +88,12 @@ class TcpStream {
         in_port_t get_peer_port() const;
 
         /**
+         * @brief our own port on this connection, from getsockname()
+         * @return the port in host order, or -1 on failure (errno set)
+         */
+        int local_port() const;
+
+        /**
          * @brief shuts down both directions of the connection
          *
          * unlike close(), this is safe while another thread is blocked in

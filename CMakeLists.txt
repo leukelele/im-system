@@ -27,6 +27,7 @@ add_library(im_common STATIC
     src/net/channel.cpp
     src/net/handshake.cpp
     src/net/mover.cpp
+    src/net/risk.cpp
     src/crypto/crypto.cpp
 )
 target_include_directories(im_common PUBLIC include)
@@ -74,6 +75,7 @@ if(IM_BUILD_TESTS)
         tests/test_channel.cpp
         tests/test_handshake.cpp
         tests/test_mover.cpp
+        tests/test_risk.cpp
     )
     target_link_libraries(unit_tests PRIVATE im_common GTest::gtest_main)
 

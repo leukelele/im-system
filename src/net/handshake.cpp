@@ -364,7 +364,7 @@ int direct_respond(TcpStream& stream, const std::string& my_name,
  ****************************************************************************/
 
 int recv_checked(Channel& channel, Message& out, const std::string& peer,
-                 const LogFn& log) {
+                 const LogFn& log, const std::function<void()>& on_reject) {
 
     while (true) {
         uint64_t expected = channel.next_recv_seq();
@@ -381,11 +381,13 @@ int recv_checked(Channel& channel, Message& out, const std::string& peer,
             // the seq here is whatever the (untrusted) record claimed
             log("[integrity] bad tag from " + peer + " (claimed seq=" +
                 std::to_string(channel.last_recv_seq()) + "), dropped");
+            if (on_reject) on_reject();
             continue;
         }
         if (rc == -1 && errno == EPROTO) {
             log("[freshness] rejected seq=" + std::to_string(channel.last_recv_seq()) +
                 " from " + peer + ", expected " + std::to_string(expected));
+            if (on_reject) on_reject();
             continue;
         }
         return rc;      // 0 = closed, -1 = connection error

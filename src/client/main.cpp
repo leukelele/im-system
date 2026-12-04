@@ -4,6 +4,7 @@
 #include "net/handshake.hpp"
 #include "net/message.hpp"
 #include "net/mover.hpp"
+#include "net/risk.hpp"
 #include "net/socket_util.hpp"
 
 #include <arpa/inet.h>   // htonl, inet_ntop
@@ -15,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -36,12 +38,21 @@
  *   - listener:      accepts connections from a partner on our port
  *   - handshake:     one per partner connection; becomes its chat reader
  *   - invite timer:  B only; cancels the chat if A never shows up
- *   - mover:         one per `move` command; moves the chat to a new port
+ *   - mover:         one per move (command, schedule, or risk trigger)
+ *   - move timer:    moves the chat on a fixed schedule (step 7)
+ *
+ * risk-responsive moving (step 8, see net/risk.hpp): the listener and the
+ * chat reader report connection attempts, failed handshakes and rejected
+ * records to a RiskMonitor; a trigger moves the chat and the listener off
+ * the busy port. the listener also caps handshakes in progress, and each
+ * handshake times out after HANDSHAKE_TIMEOUT_SEC.
  *
  * usage: im_client <name> <server ip> <server port> <key file> <ports>
+ *                  [move every]
  *        where <key file> is our <name>.pem, and the partners' public keys
  *        (<peer>.pub.pem) sit in the same folder; <ports> is a
- *        comma-separated list, e.g. 6001,6002,6003
+ *        comma-separated list, e.g. 6001,6002,6003; [move every] is the
+ *        scheduled move interval in seconds (default 60, 0 = off)
  */
 
 namespace {
@@ -60,6 +71,12 @@ enum class ChatState {
 bool chatting(ChatState state) {
     return state == ChatState::ACTIVE || state == ChatState::MIGRATING;
 }   // chatting
+
+// more handshakes than this at once is a flood, not a partner; extra
+// connections are dropped on arrival (and counted as failures)
+constexpr int MAX_PENDING_HANDSHAKES = 4;
+
+constexpr int DEFAULT_MOVE_EVERY_SEC = 60;
 
 // B gives A this long after ACCEPT to connect and finish the handshake:
 // A's own handshake timeout, plus slack for READY to reach A
@@ -98,7 +115,8 @@ int parse_ports(const std::string& text, std::vector<int>& ports) {
 
 class Client {
     public:
-        Client(std::string name, std::string key_file, std::vector<int> ports);
+        Client(std::string name, std::string key_file, std::vector<int> ports,
+               int move_every_sec);
 
         /**
          * @brief opens the listener, logs in, and runs the command loop
@@ -113,8 +131,11 @@ class Client {
         PkeyPtr my_key_;
         std::vector<int> ports_;                // our candidate listen ports
 
-        std::unique_ptr<TcpAccepter> accepter_;
-        int listen_port_ = 0;
+        // shared so the listener thread keeps its accepter alive while a
+        // risk trigger swaps in a new one (relocate_listener())
+        std::mutex accepter_mutex_;
+        std::shared_ptr<TcpAccepter> accepter_;
+        int listen_port_ = 0;                   // guarded by state_mutex_
         std::shared_ptr<Channel> server_;
 
         std::mutex state_mutex_;                // guards everything below
@@ -122,6 +143,15 @@ class Client {
         std::string peer_name_;
         std::vector<uint8_t> session_id_;
         std::shared_ptr<Channel> chat_;         // set while ACTIVE
+        Role chat_role_ = Role::INITIATOR;      // our side of chat_
+        std::chrono::steady_clock::time_point last_move_;  // or chat start
+
+        // step 8
+        RiskMonitor risk_;
+        std::atomic<int> pending_handshakes_{0};
+        int move_every_sec_;                    // 0 = no scheduled moves
+        std::set<int> burned_ports_;            // ports that set off a
+                                                // trigger; not reused
 
         // every thread and peer connection, so quit can wake and join them.
         // a partner connection is a raw stream during its handshake and a
@@ -148,12 +178,17 @@ class Client {
         void listen_loop();
         void connect_to_peer(std::vector<uint8_t> sid, std::string peer,
                              std::string ip, int port);
-        void handle_incoming(std::shared_ptr<TcpStream> raw);
+        void handle_incoming(std::shared_ptr<TcpStream> raw, int port);
         void wait_for_arrival(std::vector<uint8_t> sid);
         bool go_active(const std::vector<uint8_t>& sid,
-                       const std::shared_ptr<Channel>& conn);
+                       const std::shared_ptr<Channel>& conn, Role role);
         void read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid);
         void move_worker(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid);
+        void schedule_loop();
+        void respond_to_risk(const std::string& reason, int port);
+        std::vector<int> spare_ports(int chat_port);
+        void relocate_listener();
+        void moved();
         void finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
                          bool tell_server, const std::string& reason);
 
@@ -163,11 +198,13 @@ class Client {
                                          SessionKeys keys, Role role);
 };
 
-Client::Client(std::string name, std::string key_file, std::vector<int> ports)
+Client::Client(std::string name, std::string key_file, std::vector<int> ports,
+               int move_every_sec)
     : name_(std::move(name)),
       key_file_(std::move(key_file)),
       key_dir_(dir_of(key_file_)),
-      ports_(std::move(ports))
+      ports_(std::move(ports)),
+      move_every_sec_(move_every_sec)
 {}  // Client::Client
 
 int Client::run(const char* server_ip, int server_port) {
@@ -178,6 +215,8 @@ int Client::run(const char* server_ip, int server_port) {
 
     start_worker(std::thread(&Client::read_server, this));
     start_worker(std::thread(&Client::listen_loop, this));
+    if (move_every_sec_ > 0)
+        start_worker(std::thread(&Client::schedule_loop, this));
 
     log_line("commands: list | chat <user> | accept | decline | end | "
              "move | quit; while chatting, any other line is sent");
@@ -201,7 +240,7 @@ int Client::open_listener() {
     // first port in the list that is free; the rest are kept for moving the
     // chat later (step 7)
     for (int port : ports_) {
-        auto accepter = std::make_unique<TcpAccepter>(port);
+        auto accepter = std::make_shared<TcpAccepter>(port);
         if (accepter->start() == 0) {
             accepter_ = std::move(accepter);
             listen_port_ = port;
@@ -336,7 +375,10 @@ void Client::shut_down() {
     // wake every blocked thread: recv on the server and peer streams returns,
     // and accept() on the listener throws
     server_->stream().shutdown();
-    accepter_->stop();
+    {
+        std::lock_guard<std::mutex> lock(accepter_mutex_);
+        accepter_->stop();
+    }
     {
         std::lock_guard<std::mutex> lock(workers_mutex_);
         for (auto& weak : peer_streams_)
@@ -507,17 +549,47 @@ void Client::on_server_end(const std::vector<uint8_t>& body) {
 void Client::listen_loop() {
 
     while (!quitting_) {
+        std::shared_ptr<TcpAccepter> accepter;
+        int port;
+        {
+            std::lock_guard<std::mutex> lock(accepter_mutex_);
+            accepter = accepter_;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            port = listen_port_;
+        }
+
+        std::shared_ptr<TcpStream> raw;
         try {
-            auto raw = std::make_shared<TcpStream>(accepter_->accept());
+            raw = std::make_shared<TcpStream>(accepter->accept());
+        } catch (const std::system_error&) {
+            // stop() during quit, or a relocate_listener() that swapped in
+            // a new accepter: either way go round and look again
+            if (quitting_) return;
+            continue;
+        }
+
+        std::string reason;
+        bool trigger = risk_.note_attempt(port, std::chrono::steady_clock::now(),
+                                          reason);
+
+        // a flood of connections must not become a flood of threads
+        if (pending_handshakes_ >= MAX_PENDING_HANDSHAKES) {
+            log_line("[mtd] too many handshakes in progress; dropped a "
+                     "connection on port " + std::to_string(port));
+            raw->shutdown();
+            trigger = risk_.note_failure(port, std::chrono::steady_clock::now(),
+                                         reason) || trigger;
+        } else {
             track(raw);
 
             // a connection that never finishes its handshake would block
             // this loop, so each one gets its own thread
-            start_worker(std::thread(&Client::handle_incoming, this, raw));
-        } catch (const std::system_error&) {
-            // stop() during quit lands here; anything else is retried
-            if (quitting_) return;
+            ++pending_handshakes_;
+            start_worker(std::thread(&Client::handle_incoming, this, raw, port));
         }
+        if (trigger) respond_to_risk(reason, port);
     }
 }   // Client::listen_loop
 
@@ -548,11 +620,11 @@ void Client::connect_to_peer(std::vector<uint8_t> sid, std::string peer,
     }
 
     auto conn = promote(raw, std::move(keys), Role::INITIATOR);
-    if (!go_active(sid, conn)) return;
+    if (!go_active(sid, conn, Role::INITIATOR)) return;
     read_chat(std::move(conn), sid);
 }   // Client::connect_to_peer
 
-void Client::handle_incoming(std::shared_ptr<TcpStream> raw) {
+void Client::handle_incoming(std::shared_ptr<TcpStream> raw, int port) {
 
     // only the partner the server introduced, for this exact session
     // (report Fig. 3: B drops if session ID / name don't match)
@@ -566,17 +638,22 @@ void Client::handle_incoming(std::shared_ptr<TcpStream> raw) {
     std::vector<uint8_t> sid;
     std::string from;
     SessionKeys keys;
-    if (direct_respond(*raw, name_, my_key_.get(), key_dir_, invite_matches,
-                       sid, from, keys, log_line) == -1) {
+    int rc = direct_respond(*raw, name_, my_key_.get(), key_dir_,
+                            invite_matches, sid, from, keys, log_line);
+    --pending_handshakes_;
+    if (rc == -1) {
         // a stray or forged connection doesn't cancel the invite; the real
         // partner can still connect until wait_for_arrival() gives up
         log_line("[direct] dropped an incoming connection");
         raw->shutdown();
+        std::string reason;
+        if (risk_.note_failure(port, std::chrono::steady_clock::now(), reason))
+            respond_to_risk(reason, port);
         return;
     }
 
     auto conn = promote(raw, std::move(keys), Role::RESPONDER);
-    if (!go_active(sid, conn)) return;
+    if (!go_active(sid, conn, Role::RESPONDER)) return;
 
     // this thread becomes the chat reader
     read_chat(std::move(conn), sid);
@@ -601,7 +678,7 @@ void Client::wait_for_arrival(std::vector<uint8_t> sid) {
 }   // Client::wait_for_arrival
 
 bool Client::go_active(const std::vector<uint8_t>& sid,
-                       const std::shared_ptr<Channel>& conn) {
+                       const std::shared_ptr<Channel>& conn, Role role) {
 
     std::lock_guard<std::mutex> lock(state_mutex_);
 
@@ -613,6 +690,8 @@ bool Client::go_active(const std::vector<uint8_t>& sid,
     }
     state_ = ChatState::ACTIVE;
     chat_ = conn;
+    chat_role_ = role;
+    last_move_ = std::chrono::steady_clock::now();     // schedule starts here
     log_line("[direct] chat with " + peer_name_ + " is active (protected)");
     return true;
 }   // Client::go_active
@@ -626,7 +705,16 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
         peer = peer_name_;
     }
 
-    while (recv_checked(*conn, msg, peer, log_line) == 1) {
+    // a rejected record (bad tag, replay) counts as a failure against the
+    // port the chat currently runs on
+    auto on_reject = [this, conn]() {
+        std::string reason;
+        int port = conn->stream().local_port();
+        if (risk_.note_failure(port, std::chrono::steady_clock::now(), reason))
+            respond_to_risk(reason, port);
+    };
+
+    while (recv_checked(*conn, msg, peer, log_line, on_reject) == 1) {
         if (msg.type == MsgType::CHAT) {
             log_line(peer + ": " + std::string(msg.body.begin(),
                                                msg.body.end()));
@@ -635,7 +723,7 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
             // the next recv() drains the old connection and moves over. on
             // failure the chat just stays where it was
             int port;
-            accept_move(*conn, msg.body, port, log_line);
+            if (accept_move(*conn, msg.body, port, log_line) == 0) moved();
         } else if (msg.type == MsgType::END && msg.body == sid) {
             finish_chat(sid, false, true, "[end] " + peer +
                         " ended the chat");
@@ -660,15 +748,18 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
 void Client::move_worker(std::shared_ptr<Channel> conn,
                          std::vector<uint8_t> sid) {
 
-    // the main listener's port is never free, so leave it out of the list
     std::vector<int> ports;
-    for (int port : ports_)
-        if (port != listen_port_) ports.push_back(port);
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        ports = spare_ports(conn->stream().local_port());
+    }
 
     int port;
     if (ports.empty()) {
         log_line("[mtd] no spare port in the list to move to");
-    } else if (move_chat(*conn, ports, port, log_line) == -1 && errno == EBUSY) {
+    } else if (move_chat(*conn, ports, port, log_line) == 0) {
+        moved();
+    } else if (errno == EBUSY) {
         log_line("[mtd] a move is already running; try again shortly");
     }
 
@@ -677,6 +768,116 @@ void Client::move_worker(std::shared_ptr<Channel> conn,
     if (state_ == ChatState::MIGRATING && sid == session_id_)
         state_ = ChatState::ACTIVE;
 }   // Client::move_worker
+
+void Client::moved() {
+    // restarts the schedule and the risk cooldown, whoever moved
+    auto now = std::chrono::steady_clock::now();
+    risk_.note_move(now);
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    last_move_ = now;
+}   // Client::moved
+
+void Client::schedule_loop() {
+
+    // step 7's basic mode: move every move_every_sec_ even when all is quiet.
+    // only one side may fire, or each would refuse the other's MOVE; the
+    // turn alternates by move count, so both ends' endpoints get moved
+    while (!quitting_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (state_ != ChatState::ACTIVE || !chat_) continue;
+        if (std::chrono::steady_clock::now() - last_move_ <
+            std::chrono::seconds(move_every_sec_))
+            continue;
+        bool even = chat_->move_count() % 2 == 0;
+        if (even != (chat_role_ == Role::INITIATOR)) continue;
+
+        log_line("[mtd] scheduled move (every " +
+                 std::to_string(move_every_sec_) + " s)");
+        state_ = ChatState::MIGRATING;
+        last_move_ = std::chrono::steady_clock::now();  // no retry storm
+        start_worker(std::thread(&Client::move_worker, this, chat_,
+                                 session_id_));
+    }
+}   // Client::schedule_loop
+
+std::vector<int> Client::spare_ports(int chat_port) {
+
+    // caller holds state_mutex_. never the listener's port or the one the
+    // chat is on now, and no port that set off a trigger (an attacker who
+    // knows it may still be hitting it) unless nothing else is left
+    std::vector<int> fresh, any;
+    for (int port : ports_) {
+        if (port == listen_port_ || port == chat_port) continue;
+        any.push_back(port);
+        if (!burned_ports_.count(port)) fresh.push_back(port);
+    }
+    return fresh.empty() ? any : fresh;
+}   // Client::spare_ports
+
+void Client::respond_to_risk(const std::string& reason, int port) {
+
+    log_line("[mtd] risk trigger: " + reason + ", moving");
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        burned_ports_.insert(port);
+    }
+    relocate_listener();
+
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (state_ == ChatState::ACTIVE) {
+        state_ = ChatState::MIGRATING;
+        start_worker(std::thread(&Client::move_worker, this, chat_,
+                                 session_id_));
+    }
+}   // Client::respond_to_risk
+
+void Client::relocate_listener() {
+
+    int old_port;
+    std::vector<int> candidates;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+
+        // the partner may be connecting to the advertised port right now
+        if (state_ == ChatState::INVITED || state_ == ChatState::HANDSHAKING) {
+            log_line("[mtd] keeping listener on port " +
+                     std::to_string(listen_port_) +
+                     " until the pending chat connects");
+            return;
+        }
+        old_port = listen_port_;
+        candidates = spare_ports(chat_ ? chat_->stream().local_port() : -1);
+    }
+
+    // first free spare port; ACCEPT carries our port each time, so the
+    // server always hands partners the current one
+    for (int port : candidates) {
+        auto fresh = std::make_shared<TcpAccepter>(port);
+        if (fresh->start() != 0) continue;
+
+        std::shared_ptr<TcpAccepter> old;
+        {
+            std::lock_guard<std::mutex> lock(accepter_mutex_);
+            old = std::move(accepter_);
+            accepter_ = fresh;
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            listen_port_ = port;
+        }
+        // wakes the listener thread, which picks up the new accepter; the
+        // old socket closes once that thread lets go of it
+        old->stop();
+        risk_.forget(old_port);
+        log_line("[mtd] listener moved from port " + std::to_string(old_port) +
+                 " to " + std::to_string(port) + "; port " +
+                 std::to_string(old_port) + " closed");
+        return;
+    }
+    log_line("[mtd] no free port to move the listener to");
+}   // Client::relocate_listener
 
 void Client::finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
                          bool tell_server, const std::string& reason) {
@@ -734,9 +935,10 @@ std::shared_ptr<Channel> Client::promote(const std::shared_ptr<TcpStream>& raw,
 
 int main(int argc, char* argv[]) {
 
-    if (argc != 6) {
+    if (argc != 6 && argc != 7) {
         std::cerr << "usage: " << argv[0]
-                  << " <name> <server ip> <server port> <key file> <ports>\n"
+                  << " <name> <server ip> <server port> <key file> <ports>"
+                  << " [move every s]\n"
                   << "  e.g. " << argv[0]
                   << " alice 127.0.0.1 5000 keys/alice.pem 6001,6002,6003\n";
         return 1;
@@ -748,6 +950,12 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    Client client(argv[1], argv[4], ports);
+    int move_every = argc == 7 ? std::atoi(argv[6]) : DEFAULT_MOVE_EVERY_SEC;
+    if (move_every < 0) {
+        std::cerr << "move interval must be 0 (off) or a number of seconds\n";
+        return 1;
+    }
+
+    Client client(argv[1], argv[4], ports, move_every);
     return client.run(argv[2], std::atoi(argv[3])) == 0 ? 0 : 1;
 }   // main

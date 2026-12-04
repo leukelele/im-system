@@ -133,7 +133,10 @@ int direct_respond(TcpStream& stream, const std::string& my_name,
  * OK ...") and every rejected one, and keeps reading past rejected
  * records (a replayed or modified record is dropped, not fatal).
  *
+ * @param on_reject if given, called once per rejected record, so the
+ *                  caller can count them (risk-responsive moving)
  * @return as Channel::recv(): 1 for a record, 0 clean close, -1 error
  */
 int recv_checked(Channel& channel, Message& out, const std::string& peer,
-                 const LogFn& log);
+                 const LogFn& log,
+                 const std::function<void()>& on_reject = nullptr);
