@@ -141,7 +141,7 @@ TEST(MoveChat, MovesAndKeepsOrder) {
     EXPECT_EQ(recv_text(chat.b), "a-new");
     EXPECT_EQ(recv_text(chat.a), "b-old");     // drained from the old one
     EXPECT_EQ(recv_text(chat.a), "b-new");
-    EXPECT_EQ(chat.a.stream().get_peer_ip(), chat.b.stream().get_peer_ip());
+    EXPECT_EQ(chat.a.peer_ip(), chat.b.peer_ip());
     EXPECT_EQ(chat.b.next_recv_seq(), 3u);     // a-old, MOVE, a-new
 }
 

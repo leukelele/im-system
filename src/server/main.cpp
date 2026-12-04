@@ -336,7 +336,7 @@ void Server::on_accept(const std::string& name,
     std::vector<uint8_t> to_a;
     put_bytes(to_a, session_id);
     put_str(to_a, name);
-    put_u32(to_a, ntohl(me.conn->stream().get_peer_ip()));
+    put_u32(to_a, ntohl(me.conn->peer_ip()));
     put_u16(to_a, port);
     out.push_back({requester.conn, MsgType::READY, to_a});
 

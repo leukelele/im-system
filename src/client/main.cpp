@@ -52,7 +52,8 @@
  *        where <key file> is our <name>.pem, and the partners' public keys
  *        (<peer>.pub.pem) sit in the same folder; <ports> is a
  *        comma-separated list, e.g. 6001,6002,6003; [move every] is the
- *        scheduled move interval in seconds (default 60, 0 = off)
+ *        scheduled move interval in seconds (default 0 = off,
+ *        so a demo only moves when asked or when a risk trigger fires)
  */
 
 namespace {
@@ -76,7 +77,7 @@ bool chatting(ChatState state) {
 // connections are dropped on arrival (and counted as failures)
 constexpr int MAX_PENDING_HANDSHAKES = 4;
 
-constexpr int DEFAULT_MOVE_EVERY_SEC = 60;
+constexpr int DEFAULT_MOVE_EVERY_SEC = 0;     // scheduled moves off
 
 // B gives A this long after ACCEPT to connect and finish the handshake:
 // A's own handshake timeout, plus slack for READY to reach A
@@ -374,7 +375,7 @@ void Client::shut_down() {
 
     // wake every blocked thread: recv on the server and peer streams returns,
     // and accept() on the listener throws
-    server_->stream().shutdown();
+    server_->shutdown();
     {
         std::lock_guard<std::mutex> lock(accepter_mutex_);
         accepter_->stop();
@@ -709,7 +710,7 @@ void Client::read_chat(std::shared_ptr<Channel> conn, std::vector<uint8_t> sid) 
     // port the chat currently runs on
     auto on_reject = [this, conn]() {
         std::string reason;
-        int port = conn->stream().local_port();
+        int port = conn->local_port();
         if (risk_.note_failure(port, std::chrono::steady_clock::now(), reason))
             respond_to_risk(reason, port);
     };
@@ -751,7 +752,7 @@ void Client::move_worker(std::shared_ptr<Channel> conn,
     std::vector<int> ports;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        ports = spare_ports(conn->stream().local_port());
+        ports = spare_ports(conn->local_port());
     }
 
     int port;
@@ -848,7 +849,7 @@ void Client::relocate_listener() {
             return;
         }
         old_port = listen_port_;
-        candidates = spare_ports(chat_ ? chat_->stream().local_port() : -1);
+        candidates = spare_ports(chat_ ? chat_->local_port() : -1);
     }
 
     // first free spare port; ACCEPT carries our port each time, so the
