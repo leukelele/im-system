@@ -60,7 +60,7 @@ namespace {
 
 /// @brief where this client is with its (at most one) chat
 enum class ChatState {
-    IDLE,         // no chat
+    CLOSED,       // no chat: none yet, or the last one ended
     REQUESTED,    // A: REQUEST sent, waiting for READY or CHAT_FAILED
     INVITED,      // B: INVITE received, waiting for the user's answer
     HANDSHAKING,  // A: READY received; B: ACCEPT sent. DIRECT1-3 under way
@@ -141,7 +141,7 @@ class Client {
         std::shared_ptr<Channel> server_;
 
         std::mutex state_mutex_;                // guards everything below
-        ChatState state_ = ChatState::IDLE;
+        ChatState state_ = ChatState::CLOSED;
         std::string peer_name_;
         std::vector<uint8_t> session_id_;
         std::shared_ptr<Channel> chat_;         // set while ACTIVE
@@ -310,7 +310,7 @@ void Client::command_loop() {
         } else if (cmd == "list") {
             server_->send(MsgType::LIST, {});
         } else if (cmd == "chat") {
-            if (state_ != ChatState::IDLE) {
+            if (state_ != ChatState::CLOSED) {
                 log_line("finish the current chat first");
                 continue;
             }
@@ -341,7 +341,7 @@ void Client::command_loop() {
                 start_worker(std::thread(&Client::wait_for_arrival, this,
                                          session_id_));
             } else {
-                state_ = ChatState::IDLE;
+                state_ = ChatState::CLOSED;
                 server_->send(MsgType::DECLINE, body);
                 log_line("[setup] declined " + peer_name_);
             }
@@ -468,7 +468,7 @@ void Client::on_invite(const std::vector<uint8_t>& body) {
         return;
 
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (state_ != ChatState::IDLE) {
+    if (state_ != ChatState::CLOSED) {
         // the server only invites available users, so this is out of state
         log_line("[state] dropped INVITE from " + from + " (busy)");
         return;
@@ -537,7 +537,7 @@ void Client::on_chat_failed(const std::vector<uint8_t>& body) {
         log_line("[state] dropped CHAT_FAILED for " + peer);
         return;
     }
-    state_ = ChatState::IDLE;
+    state_ = ChatState::CLOSED;
     log_line("[setup] chat with " + peer +
              " failed (declined, busy, gone, or timed out)");
 }   // Client::on_chat_failed
@@ -909,7 +909,7 @@ void Client::finish_chat(const std::vector<uint8_t>& sid, bool tell_peer,
                        state_ == ChatState::MIGRATING;
         if (!in_chat || sid != session_id_) return;
 
-        state_ = ChatState::IDLE;
+        state_ = ChatState::CLOSED;
         conn = std::move(chat_);
         session_id_.clear();
     }
