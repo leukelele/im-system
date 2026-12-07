@@ -135,9 +135,9 @@ disconnected from the server`).
    carries no session id, so someone who knew only 6101 can't tell where
    the chat went.
 
-Rejected records count as failures too, so if the attacks in step 4 were
-less than 10 s before the flood, the trigger may fire after only one or
-two flood connections. A trigger can fire at most once per 30 s.
+Rejected records count as failures too, so if the attacks on protected
+traffic (above) were less than 10 s before the flood, the trigger may fire
+after only one or two flood connections. A trigger can fire at most once per 30 s.
 
 `im_flood` modes: `connect` (open and close), `junk` (bogus DIRECT1),
 `hold` (idle connections; past 4 in progress the client drops them).
