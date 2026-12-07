@@ -66,7 +66,7 @@ enum class Role : uint8_t {
 struct SessionKeys {
     std::vector<uint8_t> enc;           // keystream for confidentiality
     std::vector<uint8_t> integrity;     // tags
-    std::vector<uint8_t> moving;        // port choice and RESUME tags (step 7)
+    std::vector<uint8_t> moving;        // port choice and RESUME tags
 
     SessionKeys() = default;
     ~SessionKeys() { clear(); }
@@ -139,7 +139,7 @@ int open_record(const SessionKeys& keys, Role dir, MsgType type,
  * direction: send_seq_ for records this side sends, recv_seq_ for the next
  * record it will accept. both start at 0 and go up by one per record.
  *
- * a chat can move to a new connection (step 7, see net/mover.hpp) without
+ * a chat can move to a new connection (see net/mover.hpp) without
  * starting over: switch_stream() swaps in the new socket while keys and seqs
  * carry on. for a short while after a move the channel holds two sockets:
  * sends go out on the new one, while recv() finishes reading the old one
@@ -221,7 +221,7 @@ class Channel {
 
         /// @brief our own port on the current connection (host order), or
         ///        -1 if it can't be read; e.g. which port a rejected record
-        ///        came in on (step 8)
+        ///        came in on, for the risk counters
         int local_port() const;
 
         /**

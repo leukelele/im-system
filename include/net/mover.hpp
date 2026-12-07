@@ -9,7 +9,7 @@
 #include <vector>
 
 /**
- * @brief moving an active chat to a new endpoint (step 7, report Fig. 6)
+ * @brief moving an active chat to a new endpoint (report Fig. 6)
  *
  * either client can be the mover. with k = the channel's moving key and
  * n = moves so far (Channel::move_count(), equal at both ends):
@@ -63,9 +63,10 @@ int pick_move_port(const std::vector<uint8_t>& moving_key,
 /**
  * @brief mover side: moves @p chat to a new port from @p ports
  *
- * runs steps 1, 2, 4, 5 above, trying each port in turn (starting at
- * pick_move_port()) until one works. call it from any thread except the
- * channel's reader, which must keep reading so the old connection drains.
+ * runs the mover's half of the exchange above (1, 2, 4, 5), trying each
+ * port in turn (starting at pick_move_port()) until one works. call it from
+ * any thread except the channel's reader, which must keep reading so the
+ * old connection drains.
  *
  * @param new_port set to the port the chat now uses, on success
  * @return 0 on success, -1 on failure (EBUSY if a move is already running,
@@ -80,9 +81,10 @@ int move_chat(Channel& chat, const std::vector<int>& ports, int& new_port,
 /**
  * @brief peer side: follows a MOVE the channel's reader just received
  *
- * runs step 3 and the peer's half of 5. meant to be called by the reader
- * thread itself, right after recv() returned a MOVE; the next recv() then
- * drains the old connection and goes on with the new one.
+ * runs the peer's half of the exchange above (3, and its part of 5).
+ * meant to be called by the reader thread itself, right after recv()
+ * returned a MOVE; the next recv() then drains the old connection and goes
+ * on with the new one.
  *
  * @param move_body the decrypted MOVE body
  * @param new_port  set to the port the chat now uses, on success

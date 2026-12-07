@@ -39,9 +39,9 @@
  *   - handshake:     one per partner connection; becomes its chat reader
  *   - invite timer:  B only; cancels the chat if A never shows up
  *   - mover:         one per move (command, schedule, or risk trigger)
- *   - move timer:    moves the chat on a fixed schedule (step 7)
+ *   - move timer:    moves the chat on a fixed schedule
  *
- * risk-responsive moving (step 8, see net/risk.hpp): the listener and the
+ * risk-responsive moving (see net/risk.hpp): the listener and the
  * chat reader report connection attempts, failed handshakes and rejected
  * records to a RiskMonitor; a trigger moves the chat and the listener off
  * the busy port. the listener also caps handshakes in progress, and each
@@ -65,7 +65,7 @@ enum class ChatState {
     INVITED,      // B: INVITE received, waiting for the user's answer
     HANDSHAKING,  // A: READY received; B: ACCEPT sent. DIRECT1-3 under way
     ACTIVE,       // handshake done, chatting over a protected channel
-    MIGRATING,    // moving the chat to a new port (step 7)
+    MIGRATING,    // moving the chat to a new port
 };
 
 // chatting goes on while a move runs; Channel keeps records in order
@@ -148,7 +148,7 @@ class Client {
         Role chat_role_ = Role::INITIATOR;      // our side of chat_
         std::chrono::steady_clock::time_point last_move_;  // or chat start
 
-        // step 8
+        // risk-responsive moving
         RiskMonitor risk_;
         std::atomic<int> pending_handshakes_{0};
         int move_every_sec_;                    // 0 = no scheduled moves
@@ -240,7 +240,7 @@ int Client::load_key() {
 int Client::open_listener() {
 
     // first port in the list that is free; the rest are kept for moving the
-    // chat later (step 7)
+    // chat later
     for (int port : ports_) {
         auto accepter = std::make_shared<TcpAccepter>(port);
         if (accepter->start() == 0) {
@@ -794,7 +794,7 @@ void Client::moved() {
 
 void Client::schedule_loop() {
 
-    // step 7's basic mode: move every move_every_sec_ even when all is quiet.
+    // the basic mode of moving: move every move_every_sec_ even when all is quiet.
     // only one side may fire, or each would refuse the other's MOVE; the
     // turn alternates by move count, so both ends' endpoints get moved
     while (!quitting_) {

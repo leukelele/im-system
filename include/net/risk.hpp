@@ -8,7 +8,7 @@
 #include <string>
 
 /**
- * @brief risk-responsive moving (step 8): decides when activity at an
+ * @brief risk-responsive moving: decides when activity at an
  *        exposed endpoint is unusual enough to move away from it
  *
  * for each local port it watches (the listener, and the port the chat runs

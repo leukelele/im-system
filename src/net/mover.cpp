@@ -102,19 +102,19 @@ int try_port(Channel& chat, int port, uint64_t move_count, int timeout_ms,
     auto port16 = static_cast<uint16_t>(port);
     std::string port_str = std::to_string(port);
 
-    // step 1: listen before announcing, so the peer can't race ahead of us
+    // 1. listen before announcing, so the peer can't race ahead of us
     TcpAccepter accepter(port);
     if (accepter.start() != 0) {
         note(log, "[mtd] port " + port_str + " unavailable, trying another");
         return 1;
     }
 
-    // step 2: MOVE on the old connection, protected like any chat record
+    // 2. MOVE on the old connection, protected like any chat record
     std::vector<uint8_t> move_body;
     put_u16(move_body, port16);
     if (chat.send(MsgType::MOVE, move_body) != 0) return -1;
 
-    // step 4: wait for the partner's RESUME1, then answer with RESUME2
+    // 4. wait for the partner's RESUME1, then answer with RESUME2
     auto deadline = std::chrono::steady_clock::now() +
                     std::chrono::milliseconds(timeout_ms);
     std::vector<uint8_t> n1;
@@ -135,7 +135,7 @@ int try_port(Channel& chat, int port, uint64_t move_count, int timeout_ms,
     put_bytes(resume2.body, n2);
     put_bytes(resume2.body, tag);
 
-    // step 5: RESUME2 goes out as the switch's hello, so no chat record can
+    // 5. RESUME2 goes out as the switch's hello, so no chat record can
     // get ahead of it on the new connection. the accepter closes on return,
     // so the port stops listening right away
     if (chat.switch_stream(std::move(*conn), &resume2) != 0) {

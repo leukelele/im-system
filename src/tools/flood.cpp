@@ -17,7 +17,7 @@
 
 /**
  * @brief im_flood: abnormal traffic at one endpoint, to trigger
- *        risk-responsive moving (step 8) during the demo
+ *        risk-responsive moving during the demo
  *
  * modes:
  *   connect  open a connection and close it at once (accept churn)
